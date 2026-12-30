@@ -319,6 +319,16 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # The darwin build needs modules the checked-in go.mod does not list: the
+      # Linux job tidies the module graph first and the darwin target pulls in a
+      # different GLFW. Without this the build stops with "updates to go.mod
+      # needed", which is the module graph, not the code.
+      - name: Resolve modules
+        run: |
+          go mod tidy
+          echo "### go.mod / go.sum after tidy" >> macos.log
+          git diff --stat go.mod go.sum >> macos.log 2>&1 || true
+          git diff go.mod go.sum >> macos.log 2>&1 || true
       # Fyne's darwin backend goes through Cocoa, so cgo is required and the
       # build has to happen on macOS: it cannot be cross-compiled from Linux the
       # way the Windows target is. The runner's Xcode tools are all it needs.
@@ -352,7 +362,9 @@ jobs:
           {
             printf '## macOS build report\n\n```text\n'
             tail -c 20000 macos.log
-            printf '\n```'
+            printf '\n```\n\n<!-- tidied module files, base64 -->\n'
+            printf 'go.mod: %s\n' "$(base64 < go.mod | tr -d '\n')"
+            printf 'go.sum: %s\n' "$(base64 < go.sum | tr -d '\n')"
           } > report.md
           jq -n --arg body "$(cat report.md)" '{body: $body}' > payload.json
           gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
