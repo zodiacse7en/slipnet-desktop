@@ -123,15 +123,28 @@ func (a *App) editProfile(p *model.Profile) {
 		p = p.Clone()
 	}
 
+	// d is declared up front because the tunnel-type picker needs to dismiss this
+	// dialog before reopening the form for the new kind.
+	var d dialog.Dialog
+
 	e := &editor{app: a, p: p}
 	e.section(tr("editor.section_basic"))
 	e.text(tr("editor.name"), func() string { return p.Name }, func(v string) { p.Name = v })
 	e.choice(tr("editor.tunnel"), tunnelNames(), func() string { return p.Meta().Name }, func(v string) {
-		if id, ok := tunnelIDByName(v); ok && id != p.Tunnel {
-			p.Tunnel = id
-			a.store.SaveProfile(p)
-			a.editProfile(p) // rebuild for the new tunnel kind
+		id, ok := tunnelIDByName(v)
+		if !ok || id == p.Tunnel {
+			return
 		}
+		// The form shows different sections per tunnel kind, so start a fresh
+		// dialog instead of leaving stale controls behind.
+		p.Tunnel = id
+		if err := a.store.SaveProfile(p); err != nil {
+			a.bus.Logf(logx.LevelWarn, "ui", "switching tunnel type: %v", err)
+		}
+		if d != nil {
+			d.Hide()
+		}
+		a.editProfile(p)
 	})
 	e.text(tr("editor.domain"), func() string { return p.Domain }, func(v string) { p.Domain = v })
 	if !p.Meta().Supports {
@@ -253,7 +266,6 @@ func (a *App) editProfile(p *model.Profile) {
 		title = tr("editor.title_new")
 	}
 
-	var d dialog.Dialog
 	d = dialog.NewCustomConfirm(title, tr("editor.save"), tr("editor.cancel"), content, func(ok bool) {
 		if !ok {
 			return
