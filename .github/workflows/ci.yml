@@ -47,9 +47,16 @@ jobs:
       # GUI evidence and the failure report are still produced in the same run.
       - name: Test
         run: |
+          # Actions runs run: blocks under bash -e, so a failing pipeline aborts the
+          # step before the status can be recorded. -e is off for the run itself and
+          # back on afterwards; the gate is the recorded exit code, not the step.
+          set +e
           set -o pipefail
           go test -race -timeout 600s -v ./... 2>&1 | tee test.log | tail -8
-          echo "${PIPESTATUS[0]}" > test.status
+          st=${PIPESTATUS[0]}
+          set -e
+          echo "$st" > test.status
+          echo "go test exit: $st"
           echo "tests passed: $(grep -c -- '--- PASS' test.log)"
           echo "tests failed: $(grep -c -- '--- FAIL' test.log)"
           echo "failing packages:"
