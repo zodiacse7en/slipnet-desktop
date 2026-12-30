@@ -1,0 +1,537 @@
+// Package engine owns a single active tunnel: it builds the exit, exposes the
+// local proxies, samples throughput, and re-establishes the session when the
+// underlying tunnel dies.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/zodiacse7en/slipnet-desktop/internal/logx"
+	"github.com/zodiacse7en/slipnet-desktop/internal/model"
+	"github.com/zodiacse7en/slipnet-desktop/internal/proxy"
+	"github.com/zodiacse7en/slipnet-desktop/internal/tunnel"
+)
+
+// State is the lifecycle position of the engine.
+type State string
+
+// Lifecycle states, mirroring the Android ConnectionState.
+const (
+	StateDisconnected State = "disconnected"
+	StateConnecting   State = "connecting"
+	StateConnected    State = "connected"
+	StateReconnecting State = "reconnecting"
+	StateError        State = "error"
+)
+
+// Sample is one second of throughput, newest last.
+type Sample struct {
+	When   time.Time
+	UpRate int64
+	DownRate int64
+}
+
+// Status is the immutable view the GUI renders.
+type Status struct {
+	State        State
+	ProfileID    string
+	ProfileName  string
+	TunnelName   string
+	LastError    string
+	Since        time.Time
+	ProxyAddr    string
+	HTTPAddr     string
+	DNSAddr      string
+	Exit         string
+	Active       int64
+	Total        int64
+	Failures     int64
+	Up           int64
+	Down         int64
+	UpRate       int64
+	DownRate     int64
+	Retries      int
+	Attempts     int
+}
+
+// HealthChecker lets a tunnel report a background failure.
+type HealthChecker interface{ Err() error }
+
+// Engine is the orchestrator.
+type Engine struct {
+	store *model.Store
+	bus   *logx.Bus
+	log   *logx.Logger
+
+	mu        sync.RWMutex
+	state     State
+	status    Status
+	counters  *proxy.Counters
+	samples   []Sample
+	exit      tunnel.Exit
+	socks     *proxy.Server
+	httpP     *proxy.Server
+	stop      chan struct{}
+	gen       int
+	subs      map[chan Status]struct{}
+	settings  model.Settings
+
+	watchers map[string]*profileRuntime
+}
+
+type profileRuntime struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// New wires an engine to a store and a log bus.
+func New(store *model.Store, bus *logx.Bus) *Engine {
+	return &Engine{
+		store:    store,
+		bus:      bus,
+		log:      bus.Logger("engine"),
+		state:    StateDisconnected,
+		counters: &proxy.Counters{},
+		samples:  make([]Sample, 0, 121),
+		stop:     make(chan struct{}),
+		subs:     map[chan Status]struct{}{},
+		settings: store.Settings(),
+		watchers: map[string]*profileRuntime{},
+	}
+}
+
+// SetSettings refreshes the runtime preferences (proxy overrides, UDP policy).
+func (e *Engine) SetSettings(s model.Settings) {
+	e.mu.Lock()
+	e.settings = s
+	e.mu.Unlock()
+}
+
+// Log exposes the engine logger so other components can share the bus.
+func (e *Engine) Log() *logx.Logger { return e.log }
+
+// Bus is the shared log bus.
+func (e *Engine) Bus() *logx.Bus { return e.bus }
+
+// Status copies the current state.
+func (e *Engine) Status() Status {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	st := e.status
+	st.State = e.state
+	snap := e.counters.Load()
+	st.Up, st.Down = snap.Up, snap.Down
+	st.Active, st.Total, st.Failures = snap.Active, snap.Total, snap.Failures
+	if n := len(e.samples); n > 0 {
+		st.UpRate = e.samples[n-1].UpRate
+		st.DownRate = e.samples[n-1].DownRate
+	}
+	return st
+}
+
+// Series returns the throughput samples for the graph.
+func (e *Engine) Series() []Sample {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return append([]Sample(nil), e.samples...)
+}
+
+// Subscribe receives a status snapshot on every change. The unsubscribe func
+// must be called by the consumer.
+func (e *Engine) Subscribe() (<-chan Status, func()) {
+	ch := make(chan Status, 16)
+	e.mu.Lock()
+	e.subs[ch] = struct{}{}
+	st := e.status
+	st.State = e.state
+	e.mu.Unlock()
+	ch <- st
+	return ch, func() {
+		e.mu.Lock()
+		if _, ok := e.subs[ch]; ok {
+			delete(e.subs, ch)
+			close(ch)
+		}
+		e.mu.Unlock()
+	}
+}
+
+func (e *Engine) publish() {
+	st := e.Status()
+	e.mu.RLock()
+	subs := make([]chan Status, 0, len(e.subs))
+	for c := range e.subs {
+		subs = append(subs, c)
+	}
+	e.mu.RUnlock()
+	for _, c := range subs {
+		select {
+		case c <- st:
+		default:
+		}
+	}
+}
+
+// Connect starts a session for the profile id. It returns as soon as the
+// attempt is scheduled; watch Status for the outcome.
+func (e *Engine) Connect(id string) error {
+	p, err := e.store.Profile(id)
+	if err != nil {
+		return err
+	}
+	return e.ConnectProfile(p)
+}
+
+// ErrBusy is returned when another profile is already active.
+var ErrBusy = errors.New("a tunnel is already running; disconnect first")
+
+// ConnectProfile starts a session for a specific profile.
+func (e *Engine) ConnectProfile(p *model.Profile) error {
+	if p == nil {
+		return errors.New("no profile selected")
+	}
+	e.mu.Lock()
+	if e.state == StateConnected || e.state == StateConnecting {
+		e.mu.Unlock()
+		return ErrBusy
+	}
+	e.mu.Unlock()
+
+	if msg := p.Validate(); msg != "" {
+		e.fail(p, errors.New(msg))
+		return errors.New(msg)
+	}
+
+	e.store.SetActive(p.ID)
+	ctx, cancel := context.WithCancel(context.Background())
+	rt := &profileRuntime{cancel: cancel, done: make(chan struct{})}
+	e.mu.Lock()
+	for id, old := range e.watchers {
+		old.cancel()
+		delete(e.watchers, id)
+	}
+	e.watchers[p.ID] = rt
+	e.state = StateConnecting
+	e.status.ProfileID = p.ID
+	e.status.ProfileName = p.Name
+	e.status.TunnelName = p.Meta().Name
+	e.status.LastError = ""
+	e.status.Attempts = 0
+	e.status.Retries = 0
+	e.gen++
+	e.mu.Unlock()
+	e.counters.Reset()
+	e.publish()
+
+	go e.session(ctx, rt, p)
+	return nil
+}
+
+// fail records an error state for the profile.
+func (e *Engine) fail(p *model.Profile, err error) {
+	e.mu.Lock()
+	e.state = StateError
+	e.status.LastError = err.Error()
+	if p != nil {
+		e.status.ProfileID = p.ID
+		e.status.ProfileName = p.Name
+		e.status.TunnelName = p.Meta().Name
+	}
+	e.mu.Unlock()
+	e.log.Errorf("%v", err)
+	e.publish()
+}
+
+// session keeps one profile connected, reconnecting with backoff while the
+// caller has not asked for a shutdown.
+func (e *Engine) session(ctx context.Context, rt *profileRuntime, p *model.Profile) {
+	defer close(rt.done)
+	backoff := time.Second
+	for {
+		err := e.attempt(ctx, p)
+		if ctx.Err() != nil || e.isStopped() {
+			e.teardown()
+			return
+		}
+		if err != nil {
+			e.log.Errorf("session ended: %v", err)
+		}
+		e.mu.Lock()
+		e.status.Attempts++
+		e.state = StateReconnecting
+		e.status.LastError = errText(err, "tunnel closed")
+		e.mu.Unlock()
+		e.publish()
+
+		select {
+		case <-ctx.Done():
+			e.teardown()
+			return
+		case <-e.stop:
+			e.teardown()
+			return
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+		if backoff > 30*time.Second {
+			backoff = 30 * time.Second
+		}
+		e.mu.Lock()
+		e.status.Retries++
+		e.mu.Unlock()
+		e.log.Infof("reconnecting in %s", backoff)
+	}
+}
+
+func (e *Engine) attempt(ctx context.Context, p *model.Profile) error {
+	e.teardown()
+	settings := e.snapshot()
+	cfg, host, socksPort, httpPort := e.listenConfig(p, settings)
+
+	exit, err := tunnel.Build(p, cfg)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.exit = exit
+	e.status.Exit = exit.Description()
+	e.status.Since = time.Now()
+	e.mu.Unlock()
+
+	dial := exit.DialContext
+	socks := &proxy.Server{
+		Kind:     "socks5",
+		Addr:     net.JoinHostPort(host, strconv.Itoa(socksPort)),
+		Dial:     dial,
+		Counters: e.counters,
+		AllowUDP: settings.AllowUDP,
+		OnConnect: func(network, target string, err error) {
+			if err != nil {
+				e.log.Debugf("socks5 %s %s: %v", network, target, err)
+				return
+			}
+			e.log.Debugf("socks5 %s %s", network, target)
+		},
+	}
+	if err := socks.Listen(); err != nil {
+		return fmt.Errorf("listen %s: %w", socks.Addr, err)
+	}
+	e.mu.Lock()
+	e.socks = socks
+	e.status.ProxyAddr = socks.BoundAddr()
+	e.mu.Unlock()
+
+	if settings.HTTPProxy {
+		hp := httpPort
+		if hp == 0 {
+			hp = socksPort + 1
+		}
+		httpSrv := &proxy.Server{
+			Kind:     "http",
+			Addr:     net.JoinHostPort(host, strconv.Itoa(hp)),
+			Dial:     dial,
+			Counters: e.counters,
+		}
+		if err := httpSrv.Listen(); err != nil {
+			e.log.Warnf("HTTP proxy disabled: %v", err)
+			_ = httpSrv.Close()
+		} else {
+			e.mu.Lock()
+			e.httpP = httpSrv
+			e.status.HTTPAddr = httpSrv.BoundAddr()
+			e.mu.Unlock()
+		}
+	}
+
+	if dnsAddr, ok := exit.(interface{ DNSAddress() string }); ok {
+		e.mu.Lock()
+		e.status.DNSAddr = dnsAddr.DNSAddress()
+		e.mu.Unlock()
+	}
+
+	e.mu.Lock()
+	e.state = StateConnected
+	e.status.LastError = ""
+	e.mu.Unlock()
+	e.publish()
+	e.log.Infof("connected — SOCKS5 %s", e.Status().ProxyAddr)
+
+	watch := time.NewTicker(10 * time.Second)
+	defer watch.Stop()
+	sample := time.NewTicker(time.Second)
+	defer sample.Stop()
+
+	var lastUp, lastDown int64
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-e.stop:
+			return nil
+		case <-sample.C:
+			e.tick(&lastUp, &lastDown)
+		case <-watch.C:
+			if hc, ok := exit.(HealthChecker); ok {
+				if err := hc.Err(); err != nil {
+					return fmt.Errorf("tunnel died: %w", err)
+				}
+			}
+		}
+	}
+}
+
+// listenConfig resolves the effective bind address and ports for a profile.
+func (e *Engine) listenConfig(p *model.Profile, st model.Settings) (cfg tunnel.Config, host string, socksPort, httpPort int) {
+	host = p.ListenHost
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if st.ProxyHost != "" {
+		host = st.ProxyHost
+	}
+	socksPort = p.ListenPort
+	if st.ProxyPort > 0 {
+		socksPort = st.ProxyPort
+	}
+	if socksPort == 0 {
+		socksPort = 10880
+	}
+	cfg = tunnel.Config{
+		Log:      e.bus.Logger(profileTag(p)),
+		Up:       &e.counters.Up,
+		Down:     &e.counters.Down,
+		Resolver: st.DefaultResolver,
+	}
+	return cfg, host, socksPort, st.HTTPPort
+}
+
+// snapshot copies the runtime preferences.
+func (e *Engine) snapshot() model.Settings {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.settings
+}
+
+func profileTag(p *model.Profile) string {
+	if p.Name != "" {
+		return "tunnel:" + p.Name
+	}
+	return "tunnel:" + p.ID
+}
+
+// tick records one throughput sample.
+func (e *Engine) tick(lastUp, lastDown *int64) {
+	snap := e.counters.Load()
+	up := snap.Up - *lastUp
+	down := snap.Down - *lastDown
+	*lastUp, *lastDown = snap.Up, snap.Down
+	if up < 0 {
+		up = 0
+	}
+	if down < 0 {
+		down = 0
+	}
+	e.mu.Lock()
+	e.samples = append(e.samples, Sample{When: time.Now(), UpRate: up, DownRate: down})
+	if len(e.samples) > 120 {
+		e.samples = e.samples[len(e.samples)-120:]
+	}
+	e.mu.Unlock()
+	e.publish()
+}
+
+func (e *Engine) isStopped() bool {
+	select {
+	case <-e.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// teardown releases the exit and the listeners of the current attempt.
+func (e *Engine) teardown() {
+	e.mu.Lock()
+	exit := e.exit
+	socks := e.socks
+	httpP := e.httpP
+	e.exit = nil
+	e.socks = nil
+	e.httpP = nil
+	e.status.ProxyAddr = ""
+	e.status.HTTPAddr = ""
+	e.status.DNSAddr = ""
+	e.status.Exit = ""
+	e.mu.Unlock()
+
+	if socks != nil {
+		_ = socks.Close()
+	}
+	if httpP != nil {
+		_ = httpP.Close()
+	}
+	if exit != nil {
+		_ = exit.Close()
+	}
+}
+
+// Disconnect stops the session and clears the state.
+func (e *Engine) Disconnect() {
+	e.mu.Lock()
+	runtimes := make([]*profileRuntime, 0, len(e.watchers))
+	for _, rt := range e.watchers {
+		runtimes = append(runtimes, rt)
+	}
+	e.watchers = map[string]*profileRuntime{}
+	e.mu.Unlock()
+
+	for _, rt := range runtimes {
+		rt.cancel()
+	}
+	for _, rt := range runtimes {
+		select {
+		case <-rt.done:
+		case <-time.After(8 * time.Second):
+			e.log.Warnf("a session did not stop within 8s")
+		}
+	}
+	e.teardown()
+	e.counters.Reset()
+	e.mu.Lock()
+	e.state = StateDisconnected
+	e.status.LastError = ""
+	e.status.Since = time.Time{}
+	e.mu.Unlock()
+	e.log.Infof("disconnected")
+	e.publish()
+}
+
+// Retry tears the current attempt down and lets the session loop rebuild it.
+func (e *Engine) Retry() {
+	e.teardown()
+}
+
+// Close stops reconnecting and releases everything. Safe to call twice.
+func (e *Engine) Close() {
+	e.mu.Lock()
+	if e.isStopped() {
+		e.mu.Unlock()
+		return
+	}
+	close(e.stop)
+	e.mu.Unlock()
+	e.Disconnect()
+}
+
+func errText(err error, def string) string {
+	if err == nil {
+		return def
+	}
+	return err.Error()
+}
