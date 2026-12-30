@@ -226,11 +226,23 @@ func splitResolverHost(part string) (host string, rest []string) {
 	return strings.TrimSpace(fields[0]), append(fields[1:], rest...)
 }
 
-// PoolResolvers parses the shared resolver pool into resolvers, filling in the
-// default port. Entries that do not name a host are dropped rather than
-// half-parsed, so one bad line cannot break the whole pool.
+// PoolResolvers parses the shared resolver pool into resolvers.
+//
+// One entry per line, the way the pool box is written, with blank lines and "#"
+// comments skipped; a line may still hold a comma-separated list. Joining every
+// line with "," instead would let a comment turn into an entry and let one
+// unbracketed IPv6 address swallow the port and flag of the next line, because
+// "2001:4860:4860::8888:53:1" is itself a valid address.
 func (s Settings) PoolResolvers() []Resolver {
-	return ParseResolvers(strings.Join(s.ResolverPool, ","))
+	var out []Resolver
+	for _, line := range s.ResolverPool {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out = append(out, ParseResolvers(line)...)
+	}
+	return out
 }
 
 // MergeResolvers appends extra to base, dropping any resolver whose host and port

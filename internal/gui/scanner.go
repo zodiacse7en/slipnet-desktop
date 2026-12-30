@@ -406,9 +406,19 @@ func (s *scannerPage) savePool() {
 		s.app.errorDialog(fmt.Errorf("the pool is empty"))
 		return
 	}
+	// Canonicalise through the codec: ports filled in, IPv6 hosts bracketed, so
+	// what is stored reads back identically instead of depending on how it was
+	// typed. RenderResolvers joins with commas, and no wire form contains one.
+	rs := model.ParseResolvers(strings.Join(lines, ","))
+	if len(rs) == 0 {
+		s.app.errorDialog(fmt.Errorf("none of those lines name a resolver"))
+		return
+	}
+	canonical := strings.Split(model.RenderResolvers(rs), ",")
 	st := s.app.store.Settings()
-	st.ResolverPool = lines
+	st.ResolverPool = canonical
 	s.app.store.SetSettings(st)
+	lines = canonical
 	s.poolTx.SetText(strings.Join(lines, "\n"))
 	s.app.bus.Logf(logx.LevelInfo, "scanner", "resolver pool saved with %d entries", len(lines))
 	s.app.infoDialog(tr("scanner.pool_save"), fmt.Sprintf("%d resolvers in the pool.", len(lines)))
@@ -446,10 +456,16 @@ func (s *scannerPage) bestToPool() {
 		return
 	}
 	merged := scanner.ParseList(strings.Join(append(s.poolLines(), best...), "\n"))
+	rs := model.ParseResolvers(strings.Join(merged, ","))
+	if len(rs) == 0 {
+		s.app.errorDialog(fmt.Errorf("none of those lines name a resolver"))
+		return
+	}
+	canonical := strings.Split(model.RenderResolvers(rs), ",")
 	st := s.app.store.Settings()
-	st.ResolverPool = merged
+	st.ResolverPool = canonical
 	s.app.store.SetSettings(st)
-	s.poolTx.SetText(strings.Join(merged, "\n"))
+	s.poolTx.SetText(strings.Join(canonical, "\n"))
 	s.app.bus.Logf(logx.LevelInfo, "scanner", "pool now holds %d resolvers", len(merged))
 }
 
