@@ -4,7 +4,7 @@ go 1.24.4
 
 require (
 	fyne.io/fyne/v2 v2.6.1
-	github.com/boombuler/barcode v1.0.1-0.20190219061119-83d0203dc7c5
+	github.com/boombuler/barcode v1.2.0
 	golang.org/x/crypto v0.40.0
 	golang.org/x/net v0.42.0
 	noizdns v0.0.0-00010101000000-000000000000

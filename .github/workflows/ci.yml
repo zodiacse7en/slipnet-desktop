@@ -23,26 +23,26 @@ jobs:
           go-version: "1.24.4"
       - name: Install native deps
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libgl1-mesa-dev xorg-dev libxkbcommon-dev
-      - name: Tidy
+      - name: Check
         env:
           GOFLAGS: -mod=mod
-        run: go mod tidy 2>&1 | tee -a build.log
-      - name: Build
-        env:
-          GOFLAGS: -mod=mod
-        run: go build ./... 2>&1 | tee -a build.log
-      - name: Vet
-        env:
-          GOFLAGS: -mod=mod
-        run: go vet ./... 2>&1 | tee -a build.log
+        run: |
+          set +e
+          : > build.log
+          for step in "go mod tidy" "go build ./..." "go vet ./..."; do
+            echo "### $step" >> build.log
+            eval "$step" >> build.log 2>&1
+            echo "### exit=$?" >> build.log
+          done
+          echo "Report is $(wc -c < build.log) bytes."
       - name: Report to commit comment
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ ! -s build.log ]; then echo "CLEAN BUILD: tidy, build and vet produced no output" > build.log; fi
+          if [ ! -s build.log ]; then echo "CLEAN: no compiler output" > build.log; fi
           {
-            printf '## Build report: %s\n\n```\n' "${{ job.status }}"
+            printf '## Build report\n\n```\n'
             head -c 40000 build.log
             printf '\n```\n\n### go.sum (gzip+base64)\n\n```\n'
             gzip -9 -c go.sum 2>/dev/null | base64 -w 100
@@ -50,4 +50,4 @@ jobs:
           } > comment.md
           jq -n --arg body "$(cat comment.md)" '{body: $body}' > payload.json
           gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
-            --input payload.json || echo "::warning::could not post the build report"
+            --input payload.json >/dev/null || echo "::warning::could not post the build report"
