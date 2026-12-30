@@ -1,0 +1,178 @@
+package engine
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/zodiacse7en/slipnet-desktop/internal/logx"
+	"github.com/zodiacse7en/slipnet-desktop/internal/model"
+	"github.com/zodiacse7en/slipnet-desktop/internal/tunnel"
+)
+
+func newTestEngine(t *testing.T) *Engine {
+	t.Helper()
+	store, err := model.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	e := New(store, logx.NewBus(256))
+	t.Cleanup(e.Close)
+	return e
+}
+
+func TestDefaultsMatchTheAndroidClient(t *testing.T) {
+	e := newTestEngine(t)
+	p := model.NewProfile(model.TunnelDNSTT)
+	_, host, port, _ := e.listenConfig(p, model.Settings{})
+	if host != "127.0.0.1" {
+		t.Errorf("listen host = %q", host)
+	}
+	if port != 10880 {
+		t.Errorf("listen port = %d, want the SlipNet default 10880", port)
+	}
+}
+
+func TestSettingsOverrideTheProfilePorts(t *testing.T) {
+	e := newTestEngine(t)
+	p := model.NewProfile(model.TunnelDNSTT)
+	p.ListenHost = "10.0.0.1"
+	p.ListenPort = 1234
+	st := model.Settings{ProxyHost: "127.0.0.2", ProxyPort: 9050, HTTPPort: 9051}
+	cfg, host, port, httpPort := e.listenConfig(p, st)
+	if host != "127.0.0.2" || port != 9050 || httpPort != 9051 {
+		t.Errorf("settings did not win: %s:%d http %d", host, port, httpPort)
+	}
+	if cfg.Log == nil {
+		t.Error("every tunnel needs a logger")
+	}
+	// Without an override the profile's own values are used.
+	_, host, port, _ = e.listenConfig(p, model.Settings{})
+	if host != "10.0.0.1" || port != 1234 {
+		t.Errorf("profile values ignored: %s:%d", host, port)
+	}
+}
+
+func TestStatusStartsDisconnected(t *testing.T) {
+	e := newTestEngine(t)
+	st := e.Status()
+	if st.State != StateDisconnected {
+		t.Fatalf("state = %q", st.State)
+	}
+	if st.Up != 0 || st.Down != 0 || st.Active != 0 || st.Retries != 0 {
+		t.Errorf("counters should be zero: %+v", st)
+	}
+	if len(e.Series()) != 0 {
+		t.Error("the throughput series should be empty before a session")
+	}
+}
+
+func TestConnectRejectsUnknownProfiles(t *testing.T) {
+	e := newTestEngine(t)
+	if err := e.Connect("does-not-exist"); err == nil {
+		t.Fatal("an unknown profile id must not connect")
+	}
+	if err := e.ConnectProfile(nil); err == nil {
+		t.Fatal("a nil profile must not connect")
+	}
+	if st := e.Status(); st.State == StateConnected {
+		t.Error("no connection may be reported without a profile")
+	}
+}
+
+func TestInvalidProfileFailsSynchronously(t *testing.T) {
+	e := newTestEngine(t)
+	p := model.NewProfile(model.TunnelDNSTT) // no domain, no key
+	if err := e.ConnectProfile(p); err == nil {
+		t.Fatal("an incomplete profile must be refused")
+	}
+	st := e.Status()
+	if st.State != StateError {
+		t.Errorf("state = %q, want %q", st.State, StateError)
+	}
+	if st.LastError == "" {
+		t.Error("the failure reason must be visible in the status")
+	}
+}
+
+func TestUnimplementedTunnelGivesUp(t *testing.T) {
+	e := newTestEngine(t)
+	// Soar parses on desktop but has no core: the session must stop rather than
+	// reconnect forever.
+	p := model.NewProfile(model.TunnelSoar)
+	p.Domain = "t.example.org"
+	p.DNSTTPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	p.Resolvers = []model.Resolver{{Host: "127.0.0.1", Port: 53}}
+
+	err := e.attempt(t.Context(), p)
+	var unsup tunnel.ErrUnsupported
+	if !errors.As(err, &unsup) {
+		t.Fatalf("attempt() = %v, want ErrUnsupported", err)
+	}
+}
+
+func TestSubscribeReceivesStatusUpdates(t *testing.T) {
+	e := newTestEngine(t)
+	ch, cancel := e.Subscribe()
+	defer cancel()
+
+	e.Disconnect()
+	// Subscribe posts the current snapshot immediately, so drain until the
+	// disconnected state arrives.
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case st := <-ch:
+			if st.State == StateDisconnected {
+				return
+			}
+		case <-deadline:
+			t.Fatal("no disconnected status was published")
+		}
+	}
+}
+
+func TestTwoSubscribersBothGetUpdates(t *testing.T) {
+	e := newTestEngine(t)
+	a, cancelA := e.Subscribe()
+	defer cancelA()
+	b, cancelB := e.Subscribe()
+	defer cancelB()
+
+	e.Disconnect()
+	for i, ch := range []<-chan Status{a, b} {
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("subscriber %d received nothing", i)
+		}
+	}
+
+	// Cancelling closes the channel and must not panic on the next publish.
+	cancelA()
+	cancelB()
+	e.Disconnect()
+	if _, open := <-a; open {
+		t.Error("a cancelled subscriber still receives updates")
+	}
+}
+
+func TestSeriesCopyIsIndependent(t *testing.T) {
+	e := newTestEngine(t)
+	e.mu.Lock()
+	e.samples = append(e.samples, Sample{When: time.Now(), UpRate: 5, DownRate: 7})
+	e.mu.Unlock()
+
+	s := e.Series()
+	if len(s) != 1 {
+		t.Fatalf("series length = %d", len(s))
+	}
+	s[0].UpRate = 999
+	if got := e.Series()[0].UpRate; got != 5 {
+		t.Error("Series() shares its backing array with the engine")
+	}
+	st := e.Status()
+	if st.UpRate != 5 || st.DownRate != 7 {
+		t.Errorf("rates come from the last sample: %+v", st)
+	}
+}
