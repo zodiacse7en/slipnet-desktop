@@ -1,29 +1,46 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64"
-                    name="app.slipnet.desktop" type="win32"/>
-  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1"
+          xmlns:asmv3="urn:schemas-microsoft-com:asm.v3"
+          manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="io.slipnet.desktop" version="1.0.0.0" processorArchitecture="*" />
+
+  <!-- The client listens on localhost only and never writes outside its config
+       directory, so it must not trigger a UAC prompt. The path here is fixed by
+       the schema: trustInfo/security/requestedPrivileges/requestedExecutionLevel.
+       An extra wrapper element makes the manifest invalid, and Windows then
+       refuses to start the program at all with "side-by-side configuration is
+       incorrect" — which is far worse than not having a manifest. -->
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
-      <accessControl>
-        <!-- The client never needs elevation: it listens on localhost only. -->
-        <requestedPrivileges>
-          <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
-        </requestedPrivileges>
-      </accessControl>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
     </security>
   </trustInfo>
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <!-- Without this Windows bitmap-scales the window on a HiDPI panel and Fyne
-           cannot read the real scale factor, so everything renders blurred. -->
-      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
-      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, system</dpiAwareness>
-    </windowsSettings>
-  </application>
+
+  <!-- Without per-monitor awareness Windows bitmap-scales the window on a HiDPI
+       panel, so Fyne renders blurred and cannot read the real scale factor. The
+       SMI namespaces are versioned: dpiAware is the Windows Vista-era setting and
+       dpiAwareness the Windows 10 1607+ one that overrides it. -->
+  <asmv3:application>
+    <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">
+      <dpiAware>true</dpiAware>
+    </asmv3:windowsSettings>
+    <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">
+      <dpiAwareness>PerMonitorV2, system</dpiAwareness>
+    </asmv3:windowsSettings>
+  </asmv3:application>
+
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
-      <!-- Windows 10 and 11 -->
-      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+      <!-- Windows 8.1 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}" />
+      <!-- Windows 8 -->
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}" />
+      <!-- Windows 7 -->
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}" />
     </application>
   </compatibility>
 </assembly>

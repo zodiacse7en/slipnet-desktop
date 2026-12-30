@@ -91,6 +91,20 @@ jobs:
           "$objdump" -h dist/slipnet-desktop-windows-amd64.exe | awk '$2 ~ /rsrc/ { print $2, $3 }'
           "$objdump" -h dist/slipnet-desktop-windows-amd64.exe | grep -q "\.rsrc" || {
             echo "::error::no .rsrc section: the icon and manifest were not embedded"; exit 1; }
+          # Hard gate: an unreadable manifest does not just get ignored, Windows
+          # refuses to launch the program. The file check is authoritative; the
+          # embedded dump is reported but only a definite failure (rc=1) blocks,
+          # so a limitation of the reader cannot hold up a release.
+          python3 tools/winres.py assets/windows/slipnet-desktop.manifest
+          set +e
+          python3 tools/winres.py dist/slipnet-desktop-windows-amd64.exe
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "embedded manifest and icon verified" ;;
+            1) echo "::error::the embedded manifest or icon is invalid"; exit 1 ;;
+            *) echo "::warning::could not read the embedded resources (rc=$rc)" ;;
+          esac
       - name: Package
         run: |
           set -e

@@ -265,6 +265,19 @@ jobs:
           x86_64-w64-mingw32-objdump -h /tmp/slipnet.exe 2>/dev/null | grep rsrc | tee -a cross.log
           x86_64-w64-mingw32-objdump -h /tmp/slipnet.exe 2>/dev/null | grep -q "\.rsrc" \
             && echo "icon embedded: yes" >> cross.log || echo "icon embedded: NO" >> cross.log
+          # A manifest Windows cannot parse is worse than none: the exe refuses to
+          # start with "side-by-side configuration is incorrect". Check the file
+          # against the documented schema, then check what the linker embedded.
+          echo "### manifest validation" >> cross.log
+          python3 tools/winres.py assets/windows/slipnet-desktop.manifest 2>&1 | tee -a cross.log
+          manifest_rc=$?
+          python3 tools/winres.py /tmp/slipnet.exe 2>&1 | tee -a cross.log
+          exe_rc=$?
+          echo "manifest file rc=${manifest_rc} embedded rc=${exe_rc}" >> cross.log
+          if [ "$manifest_rc" -ne 0 ] || [ "$exe_rc" -eq 1 ]; then
+            echo "::error::the Windows manifest is invalid; the exe will not start"
+            exit 1
+          fi
           echo "### windows dll imports (must be system dlls only)" >> cross.log
           x86_64-w64-mingw32-objdump -p /tmp/slipnet.exe 2>/dev/null | grep "DLL Name" | tee -a cross.log
           echo "### modules" >> cross.log
