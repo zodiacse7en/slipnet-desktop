@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SlipNet Desktop
+Comment=DNS tunnel client with a local SOCKS5 and HTTP proxy
+Exec=slipnet-desktop
+Icon=slipnet-desktop
+Terminal=false
+Categories=Network;Security;
+StartupWMClass=slipnet-desktop

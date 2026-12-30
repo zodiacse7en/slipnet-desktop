@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"image/color"
 	"time"
 
@@ -38,6 +39,10 @@ type homePage struct {
 	failTile   *statTile
 
 	graph *sparkline
+
+	usageAddr   *canvas.Text
+	usageChrome *widget.Entry
+	usageEnv    *widget.Entry
 
 	proxyRow *fyne.Container
 	proxyVal *valueRow
@@ -150,6 +155,27 @@ func newHomePage(a *App) *homePage {
 	h.lastErr.Wrapping = fyne.TextWrapWord
 	h.lastErr.Importance = widget.DangerImportance
 
+	// dnstt.xyz documents the browser flags right next to the proxy address, and
+	// that is the step people actually get stuck on, so the desktop client keeps
+	// the commands on the main screen instead of in a README.
+	h.usageAddr = canvas.NewText("—", pal.TextMuted)
+	h.usageAddr.TextSize = 11
+	h.usageChrome = readOnlyCommand()
+	h.usageEnv = readOnlyCommand()
+	usage := newPanel(pal, container.NewVBox(
+		sectionTitle(pal, tr("home.usage")),
+		container.NewPadded(h.usageAddr),
+		fieldRow(pal, tr("home.usage_chrome"), h.usageChrome),
+		widget.NewButtonWithIcon(tr("common.copy"), theme.ContentCopyIcon(), func() {
+			a.clipboardCopy(h.usageChrome.Text)
+		}),
+		fieldRow(pal, tr("home.usage_env"), h.usageEnv),
+		widget.NewButtonWithIcon(tr("common.copy"), theme.ContentCopyIcon(), func() {
+			a.clipboardCopy(h.usageEnv.Text)
+		}),
+		container.NewPadded(helpLine(pal, tr("home.usage_firefox_text"))),
+	))
+
 	addresses := newPanel(pal, container.NewVBox(
 		sectionTitle(pal, tr("settings.proxy")),
 		container.NewPadded(h.proxyRow),
@@ -169,6 +195,7 @@ func newHomePage(a *App) *homePage {
 		container.NewPadded(statusPanel),
 		container.NewPadded(graphPanel),
 		container.NewPadded(addresses),
+		container.NewPadded(usage),
 	))
 
 	go h.tickSession()
@@ -248,6 +275,7 @@ func (h *homePage) update(s engine.Status) {
 	h.failTile.set(fmtInt(s.Failures))
 
 	h.proxyVal.set(s.ProxyAddr)
+	h.setUsage(s.ProxyAddr)
 	h.httpVal.set(s.HTTPAddr)
 	h.dnsVal.set(s.DNSAddr)
 	if h.exitText != nil {
@@ -291,4 +319,34 @@ func orDash(s string) string {
 		return "—"
 	}
 	return s
+}
+
+// readOnlyCommand is a command line the user can select and copy but not edit.
+func readOnlyCommand() *widget.Entry {
+	e := widget.NewEntry()
+	e.ReadOnly = true
+	e.TextStyle = fyne.TextStyle{Monospace: true}
+	return e
+}
+
+// setUsage rewrites the browser and terminal commands for the running address.
+// Empty output means the tunnel is down: the client uses the configured address
+// instead so the commands are ready before a session starts.
+func (h *homePage) setUsage(addr string) {
+	if addr == "" {
+		st := h.app.store.Settings()
+		host := st.ProxyHost
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		port := st.ProxyPort
+		if port <= 0 {
+			port = 1080
+		}
+		addr = fmt.Sprintf("%s:%d", host, port)
+	}
+	h.usageAddr.Text = "SOCKS5 " + addr
+	h.usageAddr.Refresh()
+	h.usageChrome.SetText(fmt.Sprintf("chrome.exe --proxy-server=\"socks5h://%s\"", addr))
+	h.usageEnv.SetText(fmt.Sprintf("export ALL_PROXY=socks5h://%s", addr))
 }

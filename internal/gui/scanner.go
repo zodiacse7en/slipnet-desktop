@@ -119,13 +119,14 @@ func newScannerPage(a *App) *scannerPage {
 
 	options := newPanel(pal, container.NewVBox(
 		sectionTitle(pal, tr("scanner.title")),
-		container.NewBorder(nil, nil, label(pal, tr("nav.profiles")), container.NewPadded(s.profileSel)),
-		container.NewBorder(nil, nil, label(pal, tr("scanner.domain")), container.NewPadded(s.domain)),
-		container.NewBorder(nil, nil, label(pal, tr("scanner.transport")), container.NewPadded(s.transport)),
-		container.NewBorder(nil, nil, label(pal, "DoH URL"), container.NewPadded(s.dohURL)),
-		container.NewBorder(nil, nil, label(pal, tr("scanner.concurrency")), container.NewPadded(s.concurrency)),
+		fieldRow(pal, tr("nav.profiles"), s.profileSel),
+		fieldRow(pal, tr("scanner.domain"), s.domain),
+		fieldRow(pal, tr("scanner.transport"), s.transport),
+		fieldRow(pal, "DoH URL", s.dohURL),
+		fieldRow(pal, tr("scanner.concurrency"), s.concurrency),
 		container.NewPadded(s.e2eCheck),
-		container.NewBorder(nil, nil, label(pal, tr("scanner.resolvers")), container.NewPadded(s.resolverTx)),
+		fieldRow(pal, tr("scanner.resolvers"), boundedBox(s.resolverTx, fyne.NewSize(420, 96))),
+		helpLine(pal, tr("scanner.resolvers_help")),
 		container.NewHBox(
 			widget.NewButtonWithIcon(tr("scanner.builtin"), theme.ViewRefreshIcon(), func() {
 				s.resolverTx.SetText(strings.Join(scanner.BuiltIn(), "\n"))
@@ -184,27 +185,21 @@ func newScannerPage(a *App) *scannerPage {
 			t.Refresh()
 		},
 	)
-	s.table.SetColumnWidth(0, 170)
-	s.table.SetColumnWidth(1, 70)
-	s.table.SetColumnWidth(2, 90)
-	s.table.SetColumnWidth(3, 330)
-	s.table.SetColumnWidth(4, 120)
-	s.table.SetColumnWidth(5, 260)
+	s.table.SetColumnWidth(0, 160)
+	s.table.SetColumnWidth(1, 60)
+	s.table.SetColumnWidth(2, 80)
+	s.table.SetColumnWidth(3, 240)
+	s.table.SetColumnWidth(4, 100)
+	s.table.SetColumnWidth(5, 200)
 
 	results := newPanel(pal, container.NewVBox(
 		sectionTitle(pal, tr("scanner.results")),
-		container.NewPadded(s.table),
+		boundedBox(s.table, fyne.NewSize(560, 240)),
 	))
 
 	s.root = container.NewBorder(header, container.NewPadded(s.progress), nil, nil,
 		container.NewVScroll(container.NewPadded(container.NewVBox(options, results))))
 	return s
-}
-
-func label(pal Palette, text string) fyne.CanvasObject {
-	l := canvas.NewText(text, pal.TextMuted)
-	l.TextSize = 12
-	return container.NewGridWrap(fyne.NewSize(120, 24), l)
 }
 
 func (s *scannerPage) container() fyne.CanvasObject { return s.root }

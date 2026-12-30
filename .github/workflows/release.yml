@@ -47,6 +47,16 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64
       - name: Resolve modules
         run: go mod tidy
+      - name: Embed the Windows icon and manifest
+        if: matrix.name == 'windows-amd64'
+        run: |
+          set -euo pipefail
+          go install github.com/akavel/rsrc@v0.10.2
+          "$(go env GOPATH)/bin/rsrc" \
+            -ico assets/icon.ico \
+            -manifest assets/windows/slipnet-desktop.manifest \
+            -o cmd/slipnet-desktop/rsrc_windows_amd64.syso
+          ls -l cmd/slipnet-desktop/rsrc_windows_amd64.syso
       - name: Build
         run: |
           set -o pipefail
@@ -66,6 +76,21 @@ jobs:
           esac
           test "$rc" -eq 0 || exit "$rc"
           ls -l dist
+      - name: Check the Windows binary
+        if: matrix.name == 'windows-amd64'
+        run: |
+          set -euo pipefail
+          objdump=x86_64-w64-mingw32-objdump
+          echo "imported DLLs:"
+          "$objdump" -p dist/slipnet-desktop-windows-amd64.exe | grep "DLL Name" | sed 's/^ *//' | sort -u
+          if "$objdump" -p dist/slipnet-desktop-windows-amd64.exe | grep -q "libwinpthread\|libgcc"; then
+            echo "::error::the exe still needs mingw runtime DLLs"
+            exit 1
+          fi
+          echo "resource sections:"
+          "$objdump" -h dist/slipnet-desktop-windows-amd64.exe | awk '$2 ~ /rsrc/ { print $2, $3 }'
+          "$objdump" -h dist/slipnet-desktop-windows-amd64.exe | grep -q "\.rsrc" || {
+            echo "::error::no .rsrc section: the icon and manifest were not embedded"; exit 1; }
       - name: Package
         run: |
           set -e
@@ -74,7 +99,12 @@ jobs:
           if [ -f "$bin.exe" ]; then
             zip -q "$bin.zip" "$bin.exe"
           else
-            tar -cJf "$bin.tar.xz" "$bin"
+            # the .desktop entry and the icon make the tarball behave like an
+            # installed application instead of a bare executable
+            cp ../assets/linux/io.slipnet.desktop.desktop . 2>/dev/null || true
+            cp ../assets/icon-256.png slipnet-desktop.png 2>/dev/null || true
+            tar -cJf "$bin.tar.xz" "$bin" io.slipnet.desktop.desktop slipnet-desktop.png 2>/dev/null \
+              || tar -cJf "$bin.tar.xz" "$bin"
           fi
           sha256sum "$bin".* > "checksums-${{ matrix.name }}.txt"
           cat "checksums-${{ matrix.name }}.txt"

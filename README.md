@@ -85,6 +85,24 @@ Ctrl-C disconnects cleanly. `-config` chooses where profiles and settings live.
 
    Use `--socks5-hostname` (not `--socks5`) so the domain name, not the resolved IP, is sent
    into the tunnel — that is the whole point of a DNS tunnel.
+4. For a browser, either launch it with a proxy flag or set the variables in its environment:
+
+   ```sh
+   chrome.exe --proxy-server="socks5h://127.0.0.1:10880"   # Edge and Brave take the same flag
+   # Firefox: Preferences ▸ Network settings ▸ Manual proxy ▸ SOCKS Host 127.0.0.1, Port 10880
+   # and tick "Proxy DNS when using SOCKS v5" so names travel through the tunnel too
+   ```
+
+   The Home page prints these commands for the address in use, with a copy button, so you do
+   not have to remember them.
+
+### Quitting, and the system tray
+
+Closing the window quits the application. Tick **Minimize to tray** in Settings if you want
+the tunnel to keep running in the background instead: the window hides, a tray icon appears,
+and **Quit** from either the tray or the menu stops the tunnel after asking for confirmation.
+If the desktop environment gives the app no tray (some window managers do not), closing the
+window always quits, so a session can never be left running where you cannot reach it.
 
 ### Scanner
 

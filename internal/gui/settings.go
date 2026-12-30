@@ -205,11 +205,11 @@ func newSettingsPage(a *App) *settingsPage {
 
 func (s *settingsPage) container() fyne.CanvasObject { return s.root }
 
-// row puts a label beside a control with a stable label column.
+// row puts a label beside a control with a stable label column. The control is
+// the centre object so that entries stretch across the card; in the trailing
+// slot Fyne pins it to its MinSize and the text is cut off.
 func row(pal Palette, label string, w fyne.CanvasObject) *fyne.Container {
-	l := canvas.NewText(label, pal.TextMuted)
-	l.TextSize = 13
-	return container.NewBorder(nil, nil, container.NewGridWrap(fyne.NewSize(190, 28), l), container.NewPadded(w))
+	return fieldRow(pal, label, w)
 }
 
 func levelFor(debug bool) logx.Level {

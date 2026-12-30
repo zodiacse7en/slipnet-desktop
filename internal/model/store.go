@@ -40,7 +40,9 @@ func DefaultSettings() Settings {
 		ProxyHost:  "127.0.0.1",
 		HTTPProxy:  true,
 		HTTPPort:   0,
-		MinimizeToTray: true,
+		// Off by default: closing the window has to close the program. Hiding to
+		// a tray the user cannot see reads as a process stuck in the background.
+		MinimizeToTray: false,
 		DebugLog:   false,
 		WindowSize: [2]int{1120, 780},
 	}

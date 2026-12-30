@@ -54,7 +54,9 @@ jobs:
           export DISPLAY=:99
           rm -rf /tmp/cfg && mkdir -p /tmp/cfg
           cp .github/assets/slipnet-desktop.json /tmp/cfg/
-          ./bin/slipnet-desktop -config /tmp/cfg > gui.log 2>&1 &
+          # the scanner page carries the densest form on screen, so it is the page
+          # worth screenshotting when checking that fields are laid out correctly
+          ./bin/slipnet-desktop -config /tmp/cfg -page scanner > gui.log 2>&1 &
           pid=$!
           # CPU is measured from the process counters rather than `ps`, which
           # reports a rounded average over the whole lifetime.
@@ -160,11 +162,19 @@ jobs:
           echo "### linux (stripped)" >> cross.log
           go build -trimpath -ldflags "-s -w" -o /tmp/slipnet-linux ./cmd/slipnet-desktop 2>&1 | tee -a cross.log
           echo "linux exit=${PIPESTATUS[0]}" >> cross.log
-          echo "### windows (mingw)" >> cross.log
+          echo "### windows (mingw, with the embedded icon and manifest)" >> cross.log
+          go install github.com/akavel/rsrc@v0.10.2
+          "$(go env GOPATH)/bin/rsrc" -ico assets/icon.ico \
+            -manifest assets/windows/slipnet-desktop.manifest \
+            -o cmd/slipnet-desktop/rsrc_windows_amd64.syso 2>&1 | tee -a cross.log
           GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
             go build -ldflags "-s -w -H windowsgui -extldflags=-static" \
             -o /tmp/slipnet.exe ./cmd/slipnet-desktop 2>&1 | tee -a cross.log
           echo "windows exit=${PIPESTATUS[0]}" >> cross.log
+          echo "### windows resources (.rsrc = icon + manifest)" >> cross.log
+          x86_64-w64-mingw32-objdump -h /tmp/slipnet.exe 2>/dev/null | grep rsrc | tee -a cross.log
+          x86_64-w64-mingw32-objdump -h /tmp/slipnet.exe 2>/dev/null | grep -q "\.rsrc" \
+            && echo "icon embedded: yes" >> cross.log || echo "icon embedded: NO" >> cross.log
           echo "### windows dll imports (must be system dlls only)" >> cross.log
           x86_64-w64-mingw32-objdump -p /tmp/slipnet.exe 2>/dev/null | grep "DLL Name" | tee -a cross.log
           echo "### modules" >> cross.log

@@ -158,3 +158,78 @@ func wrapLabel(pal Palette, text string) *widget.Label {
 	l.Wrapping = fyne.TextWrapWord
 	return l
 }
+
+// saveDiagnostics writes a redacted support bundle: version, settings, a summary
+// of every profile and the recent log. WhiteDNS publishes the same rule for its
+// logs — keys and credentials never leave the machine — so any profile link and
+// any obvious secret is stripped here before the text is offered for saving.
+func (a *App) saveDiagnostics() {
+	text := a.diagnosticsText()
+	dialog.ShowFileSave(func(w fyne.URIWriteCloser, err error) {
+		if err != nil {
+			a.errorDialog(err)
+			return
+		}
+		if w == nil {
+			return
+		}
+		defer w.Close()
+		if _, err := io.WriteString(w, text); err != nil {
+			a.errorDialog(err)
+			return
+		}
+		a.bus.Logf(logx.LevelInfo, "ui", "diagnostics written to %s", w.URI())
+	}, a.win)
+}
+
+// diagnosticsText builds the redacted report.
+func (a *App) diagnosticsText() string {
+	var b strings.Builder
+	st := a.engine.Status()
+	s := a.store.Settings()
+	fmt.Fprintf(&b, "SlipNet Desktop %s\n", Version)
+	fmt.Fprintf(&b, "os: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&b, "config: %s\n", a.store.Path())
+	fmt.Fprintf(&b, "\n[status]\nstate: %s\nprofile: %s\ntunnel: %s\nretries: %d\nproxy: %s\nhttp: %s\ndns: %s\nexit: %s\nlast error: %s\n",
+		st.State, st.ProfileName, st.TunnelName, st.Retries, st.ProxyAddr, st.HTTPAddr, st.DNSAddr, st.Exit, orDash(st.LastError))
+	fmt.Fprintf(&b, "\n[settings]\ntheme: %s\nlanguage: %s\naccent: %s\nproxy: %s:%d (http %v)\nudp: %v\ndebug: %v\nresolver: %s\n",
+		s.Theme, s.Language, s.Accent, s.ProxyHost, s.ProxyPort, s.HTTPProxy, s.AllowUDP, s.DebugLog, s.DefaultResolver)
+	fmt.Fprintf(&b, "\n[profiles]\n")
+	for _, p := range a.store.Profiles() {
+		meta := p.Meta()
+		fmt.Fprintf(&b, "- %s | %s | domain=%s | resolvers=%d | socks=%s:%d | ssh=%v\n",
+			p.Name, meta.Name, p.Domain, len(p.Resolvers), p.ListenHost, p.ListenPort, p.UsesSSH())
+	}
+	fmt.Fprintf(&b, "\n[log]\n")
+	for _, e := range a.bus.History(logx.LevelDebug) {
+		b.WriteString(redact(e.Format()))
+		b.WriteString("\n")
+	}
+	return redact(b.String())
+}
+
+// redact strips tunnel config links and secret-looking assignments, which are the
+// two ways a log can carry a key.
+func redact(s string) string {
+	for _, marker := range []string{"slipnet://", "vless://", "ss://", "socks5://user"} {
+		for i := strings.Index(strings.ToLower(s), marker); i >= 0; i = strings.Index(strings.ToLower(s), marker) {
+			end := i + len(marker)
+			for end < len(s) && s[end] != ' ' && s[end] != '\n' && s[end] != '"' && s[end] != ',' {
+				end++
+			}
+			s = s[:i] + "[config redacted]" + s[end:]
+		}
+	}
+	for _, key := range []string{"key=", "password=", "pass=", "token=", "secret="} {
+		i := strings.Index(strings.ToLower(s), key)
+		if i < 0 {
+			continue
+		}
+		end := i + len(key)
+		for end < len(s) && s[end] != ' ' && s[end] != '\n' && s[end] != '"' && s[end] != ',' {
+			end++
+		}
+		s = s[:i+len(key)] + "[redacted]" + s[end:]
+	}
+	return s
+}

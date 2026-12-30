@@ -23,6 +23,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	tunnelURI := flag.String("tunnel", "", "run this slipnet:// config without opening a window (like the SlipNet CLI)")
 	debug := flag.Bool("debug", false, "print debug-level log lines in -tunnel mode")
+	startPage := flag.String("page", "", "page to open on: home, profiles, scanner, logs or settings")
 	flag.Parse()
 
 	if *showVersion {
@@ -43,6 +44,9 @@ func main() {
 	}
 
 	app := gui.New(store, e, bus)
+	if *startPage != "" {
+		app.SetStartPage(*startPage)
+	}
 	runGUI(app, store)
 }
 

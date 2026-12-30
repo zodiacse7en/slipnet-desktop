@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/widget"
+
 	"github.com/zodiacse7en/slipnet-desktop/internal/engine"
 )
 
@@ -152,5 +155,40 @@ func TestFormatDuration(t *testing.T) {
 		if got != c.want {
 			t.Errorf("formatDuration(%ds) = %q, want %q", c.secs, got, c.want)
 		}
+	}
+}
+
+func TestBoundedBoxCapsTheRequestedWidth(t *testing.T) {
+	// A widget.Table reports the sum of its column widths as its minimum, which is
+	// what pushed the scanner page wider than the window and clipped the fields.
+	box := boundedBox(widget.NewLabel("a label that would rather have a lot of width"), fyne.NewSize(240, 90))
+	if got := box.MinSize().Width; got > 240 {
+		t.Errorf("bounded box min width = %.0f, want at most 240", got)
+	}
+	if got := box.MinSize().Height; got > 90 {
+		t.Errorf("bounded box min height = %.0f, want at most 90", got)
+	}
+}
+
+func TestFieldRowKeepsTheLabelColumnStable(t *testing.T) {
+	// The caption lives in a fixed column so that fields line up; the row must not
+	// grow with the width of the caption.
+	wide := fieldRow(NewPalette(ThemeDark, "blue"), "A very long caption for a field", widget.NewEntry())
+	narrow := fieldRow(NewPalette(ThemeDark, "blue"), "Id", widget.NewEntry())
+	if got := wide.MinSize().Width - narrow.MinSize().Width; got > 1 {
+		t.Errorf("caption width leaks into the row: %.0f difference", got)
+	}
+}
+
+func TestDiagnosticsRedactSecrets(t *testing.T) {
+	in := "connect slipnet://k=abcdef123@t.example.com key=deadbeef password=hunter2 token=tok3n"
+	out := redact(in)
+	for _, secret := range []string{"abcdef123", "deadbeef", "hunter2", "tok3n"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%q survived redaction: %s", secret, out)
+		}
+	}
+	if !strings.Contains(out, "t.example.com") && !strings.Contains(out, "[config redacted]") {
+		t.Errorf("nothing was redacted: %s", out)
 	}
 }

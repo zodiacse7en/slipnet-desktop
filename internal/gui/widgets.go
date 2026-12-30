@@ -71,6 +71,52 @@ func (r *panelRenderer) Objects() []fyne.CanvasObject { return []fyne.CanvasObje
 func (r *panelRenderer) Refresh()                     { r.owner.surface.Refresh() }
 func (r *panelRenderer) Destroy()                     {}
 
+// fieldLabelWidth is the label column shared by every form row, so that fields
+// line up across a panel regardless of how long their captions are.
+const fieldLabelWidth float32 = 190
+
+// fieldRow puts a caption beside an input. The control goes in the *centre* slot of
+// the border: Fyne only gives a leading or trailing object its MinSize, so a
+// control placed there is squeezed to a couple of characters wide and its caret
+// ends up outside the card. The centre slot gets every pixel that is left.
+func fieldRow(pal Palette, caption string, w fyne.CanvasObject) *fyne.Container {
+	l := canvas.NewText(caption, pal.TextMuted)
+	l.TextSize = 13
+	col := container.NewGridWrap(fyne.NewSize(fieldLabelWidth, 24), l)
+	return container.NewBorder(nil, nil, col, nil, container.NewPadded(w))
+}
+
+// helpLine is the muted explanation under a field. WhiteDNS Desktop shows the
+// same advice behind a question mark; a static line needs no hovering and copies
+// into a bug report.
+func helpLine(pal Palette, text string) *widget.Label {
+	l := widget.NewLabel(text)
+	l.Wrapping = fyne.TextWrapWord
+	l.Importance = widget.LowImportance
+	return l
+}
+
+// bounded lays its children out at the full available size while reporting a
+// small, fixed MinSize. A widget.Table otherwise asks for the sum of its column
+// widths, which pushed whole pages wider than the window and clipped the input
+// fields sitting above them.
+type bounded struct{ min fyne.Size }
+
+func (b bounded) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for _, o := range objects {
+		o.Move(fyne.NewPos(0, 0))
+		o.Resize(size)
+	}
+}
+
+func (b bounded) MinSize(objects []fyne.CanvasObject) fyne.Size { return b.min }
+
+// boundedBox wraps w so that it fills the space given to it but never asks for
+// more than min.
+func boundedBox(w fyne.CanvasObject, min fyne.Size) *fyne.Container {
+	return container.New(bounded{min}, w)
+}
+
 // kv renders a muted label on the left and its value on the right.
 func kv(pal Palette, label, value string) *fyne.Container {
 	l := canvas.NewText(label, pal.TextMuted)

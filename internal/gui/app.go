@@ -70,6 +70,13 @@ type App struct {
 
 	quitCh   chan struct{}
 	quitOnce sync.Once
+
+	// trayOK records that a system tray entry really exists. Hiding the window
+	// is only safe when there is a tray icon to bring it back; otherwise closing
+	// the window has to quit, or the process is left running with no way to
+	// reach it.
+	trayOK    bool
+	startPage string
 }
 
 // New constructs the application shell. Nothing is shown until Run.
@@ -100,6 +107,10 @@ func New(store *model.Store, e *engine.Engine, bus *logx.Bus) *App {
 	a.win.Resize(fyne.NewSize(float32(w), float32(h)))
 	return a
 }
+
+// SetStartPage chooses the page shown at startup. It is mostly there for
+// screenshots and for a desktop shortcut that opens the scanner directly.
+func (a *App) SetStartPage(id string) { a.startPage = id }
 
 // Window exposes the fyne window to dialogs.
 func (a *App) Window() fyne.Window { return a.win }
@@ -366,8 +377,12 @@ func (a *App) buildMenu() {
 			fyne.NewMenuItem(tr("profiles.add"), func() { a.editProfile(nil) }),
 			fyne.NewMenuItem(tr("profiles.import"), func() { a.importDialog() }),
 			fyne.NewMenuItem(tr("profiles.export"), func() { a.exportDialog() }),
+			fyne.NewMenuItem(tr("home.diagnostics"), func() { a.saveDiagnostics() }),
 			fyne.NewMenuItemSeparator(),
-			fyne.NewMenuItem("Quit", func() { a.Quit() }),
+			// forceQuit, not Quit: Quit alone shuts the engine down and leaves
+			// the window and its event loop running, which is why the menu item
+			// looked dead.
+			fyne.NewMenuItem(tr("common.quit"), func() { a.requestQuit() }),
 		),
 		fyne.NewMenu(tr("home.state"),
 			fyne.NewMenuItem(tr("home.connect"), func() { a.connectActive() }),
@@ -393,20 +408,29 @@ func (a *App) installTray() {
 		return
 	}
 	da.SetSystemTrayIcon(iconResource())
+	da.SetSystemTrayMenu(a.trayMenu())
+	a.trayOK = true
+}
+
+// trayMenu is the menu attached to the system tray icon.
+func (a *App) trayMenu() *fyne.Menu {
 	m := fyne.NewMenu(tr("app.title"),
 		fyne.NewMenuItem(tr("home.connect"), func() { a.connectActive() }),
 		fyne.NewMenuItem(tr("home.disconnect"), func() { a.disconnect() }),
 		fyne.NewMenuItem(tr("nav.home"), func() { a.win.Show(); a.win.RequestFocus() }),
 		fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("Quit", func() { a.forceQuit() }),
+		fyne.NewMenuItem(tr("common.quit"), func() { a.forceQuit() }),
 	)
-	da.SetSystemTrayMenu(m)
+	return m
 }
 
 // Run builds the UI, starts the pumps and blocks until the window closes.
 func (a *App) Run() {
 	a.quitCh = make(chan struct{})
 	a.build()
+	if a.startPage != "" {
+		a.showPage(a.startPage)
+	}
 	go a.pumpStatus()
 	go a.pumpLogs()
 
@@ -427,7 +451,7 @@ func (a *App) Run() {
 		a.win.Hide()
 	}
 	a.win.SetOnClosed(func() {
-		if a.store.Settings().MinimizeToTray && !a.quitting {
+		if a.store.Settings().MinimizeToTray && a.trayOK && !a.quitting {
 			// The tray keeps the app alive; hide instead of quitting so an
 			// accidental window close does not drop the tunnel.
 			a.bus.Logf(logx.LevelInfo, "ui", "window hidden — the session keeps running")
@@ -437,6 +461,23 @@ func (a *App) Run() {
 		a.forceQuit()
 	})
 	a.win.ShowAndRun()
+}
+
+// requestQuit is the Quit menu action. It asks for confirmation first, because
+// quitting drops a tunnel the user may be routing traffic through.
+func (a *App) requestQuit() {
+	if !a.store.Settings().MinimizeToTray {
+		a.forceQuit()
+		return
+	}
+	dialog.ShowConfirm(tr("common.quit_confirm_title"), tr("common.quit_confirm"), func(ok bool) {
+		if ok {
+			a.forceQuit()
+			return
+		}
+		// Keep running, but out of the way: the tray keeps a way back.
+		a.win.Hide()
+	}, a.win)
 }
 
 // forceQuit stops everything and exits the event loop.

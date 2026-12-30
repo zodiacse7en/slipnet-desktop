@@ -71,8 +71,11 @@ func newLogsPage(a *App) *logsPage {
 		container.NewHBox(container.NewPadded(copyBtn), container.NewPadded(saveBtn), container.NewPadded(clearBtn)),
 		nil)
 
-	tools := container.NewBorder(nil, nil, container.NewPadded(l.filter),
-		container.NewHBox(container.NewPadded(l.debug), container.NewPadded(l.autoScrl)), nil)
+	// The filter is the centre object so it takes the width of the page; a leading
+	// or trailing object only ever gets its MinSize, which made it unreadable.
+	tools := container.NewBorder(nil, nil, nil,
+		container.NewHBox(container.NewPadded(l.debug), container.NewPadded(l.autoScrl)),
+		container.NewPadded(l.filter))
 
 	l.table = widget.NewTable(
 		func() (int, int) {
@@ -112,7 +115,7 @@ func newLogsPage(a *App) *logsPage {
 	)
 
 	l.root = container.NewBorder(container.NewVBox(header, container.NewPadded(tools)), nil, nil, nil,
-		container.NewPadded(l.table))
+		boundedBox(l.table, fyne.NewSize(560, 220)))
 	l.reload()
 	return l
 }
