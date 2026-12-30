@@ -56,50 +56,50 @@ jobs:
           cp .github/assets/slipnet-desktop.json /tmp/cfg/
           ./bin/slipnet-desktop -config /tmp/cfg > gui.log 2>&1 &
           pid=$!
-          sleep 15
+          # CPU is measured from the process counters rather than `ps`, which
+          # reports a rounded average over the whole lifetime.
+          jiffies() { awk '{print $14 + $15}' /proc/$1/stat 2>/dev/null; }
+          sleep 5
+          c1=$(jiffies "$pid"); r1=$(awk '{print $24}' /proc/$pid/stat 2>/dev/null)
           status="alive"
           if ! kill -0 "$pid" 2>/dev/null; then
             wait "$pid"
             status="exited early with code $?"
-          else
-            scrot -o /tmp/gui.png 2>/dev/null || import -window root /tmp/gui.png 2>/dev/null
-            kill "$pid" 2>/dev/null
-            sleep 1
-            kill -9 "$pid" 2>/dev/null
           fi
+          sleep 10
+          c2=$(jiffies "$pid"); r2=$(awk '{print $24}' /proc/$pid/stat 2>/dev/null)
           cpu=999
-          rss=0
+          if [ -n "$c1" ] && [ -n "$c2" ] && [ "$c2" -ge "$c1" ]; then
+            cpu=$(( (c2 - c1) / 10 ))
+          fi
+          rss=${r2:-0}
+          rss=$(( ${rss:-0} / 1024 ))
           if [ "$status" = "alive" ]; then
-            cpu=$(ps -o %cpu= -p "$pid" | tr -d ' ' | cut -d. -f1)
-            rss=$(ps -o rss= -p "$pid" | tr -d ' ')
-            # SIGQUIT makes Go dump every goroutine stack to stderr, which is the
-            # fastest way to find a runaway loop in a GUI build.
+            scrot -o /tmp/gui.png 2>/dev/null || import -window root /tmp/gui.png 2>/dev/null
+            # SIGQUIT makes Go print every goroutine stack, which pinpoints a
+            # runaway loop without needing a debugger.
             kill -QUIT "$pid" 2>/dev/null
-            sleep 3
+            sleep 4
             kill -9 "$pid" 2>/dev/null
           fi
-          if [ "${cpu:-999}" -le 45 ]; then cpuverdict="OK"; else cpuverdict="HOT"; fi
-          # Annotations survive even when the commit comment cannot be created, and
-          # they are visible in the API without the log host being reachable.
-          echo "::notice::GUI process=$status cpu=${cpu}% rss=${rss}kB verdict=${cpuverdict}"
+          if [ "$cpu" -le 45 ]; then verdict=OK; else verdict=HOT; fi
+          echo "::notice::GUI process=$status cpu=${cpu}% rss=${rss}MB verdict=${verdict}"
           {
             echo "GUI process: $status"
-            echo "GUI cpu: $cpuverdict"
-            echo "--- gui.log ---"
-            tail -120 gui.log
+            echo "GUI cpu: ${cpu}% rss: ${rss}MB verdict: ${verdict}"
+            echo "--- gui.log (head) ---"
+            head -40 gui.log
+            echo "--- goroutine stacks (top frames) ---"
+            grep -E "^goroutine |^\s+github.com/zodiacse7en|^\s+fyne.io/fyne" gui.log | head -60
           } > report.txt
-          ls -l /tmp/gui.png 2>/dev/null || echo "(no screenshot file)"
-          sed -n '1,40p' gui.log
+          sed -n '1,40p' report.txt
       - name: Report on the commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
             printf '## Build report\n\n```text\n'
-            cat cross.log 2>/dev/null
-            echo
-            # A goroutine dump can carry stray bytes that jq rejects as invalid UTF-8.
-            iconv -c -f utf-8 -t utf-8 report.txt 2>/dev/null | tr -d '\000'
+            { cat cross.log 2>/dev/null; echo; iconv -c -f utf-8 -t utf-8 report.txt 2>/dev/null | tr -d '\000'; } | head -c 30000
             printf '\n```'
           } > report.md
           jq -n --arg body "$(cat report.md)" '{body: $body}' > payload.json
