@@ -57,14 +57,18 @@ jobs:
           set -e
           echo "$st" > test.status
           echo "go test exit: $st"
-          echo "tests passed: $(grep -c -- '--- PASS' test.log)"
-          echo "tests failed: $(grep -c -- '--- FAIL' test.log)"
-          echo "failing packages:"
-          grep -E '^(FAIL|--- FAIL)' test.log | head -20 | sed 's/^/::error::/'
-          # The first failure with its surrounding lines, as annotations: the job
-          # log itself is not reachable through the API from here.
-          awk '/--- FAIL/{f=1} f{print; n++} n>28{exit}' test.log \
-            | tr -d '\000' | head -28 | sed 's/^/::error::/' 
+          # grep exits 1 when it matches nothing, which under bash -e would fail
+          # the step for having no failures to report — the opposite of the point.
+          echo "tests passed: $(grep -c -- '--- PASS' test.log || true)"
+          echo "tests failed: $(grep -c -- '--- FAIL' test.log || true)"
+          if [ "$st" != "0" ]; then
+            echo "failing packages:"
+            grep -E '^(FAIL|--- FAIL)' test.log | head -20 | sed 's/^/::error::/' || true
+            # The first failure with its surrounding lines, as annotations: the job
+            # log itself is not reachable through the API from here.
+            awk '/--- FAIL/{f=1} f{print; n++} n>28{exit}' test.log \
+              | tr -d '\000' | head -28 | sed 's/^/::error::/' || true
+          fi
       - name: Build
         if: always()
         run: go build -o bin/slipnet-desktop ./cmd/slipnet-desktop 2>&1 | tee build.log
