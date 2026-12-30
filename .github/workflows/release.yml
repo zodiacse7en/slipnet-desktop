@@ -77,7 +77,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: slipnet-desktop-${{ matrix.name }}
-          path: dist/*
+          path: |
+            dist/*.tar.xz
+            dist/*.zip
+            dist/checksums-*.txt
       # The build log is only reachable from the Actions UI, which is not always
       # available to the automation that maintains this branch; mirror failures
       # onto the commit so they can be read through the API.
