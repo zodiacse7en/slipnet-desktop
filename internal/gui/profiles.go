@@ -25,6 +25,9 @@ type profilesPage struct {
 	list   *fyne.Container
 	empty  *widget.Label
 	status *canvas.Text
+
+	// lastShown avoids rebuilding every card on each one-second status tick.
+	lastShown engine.Status
 }
 
 func newProfilesPage(a *App) *profilesPage {
@@ -81,9 +84,9 @@ func (p *profilesPage) reload() {
 // card renders one profile with its inline actions.
 func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	pal := p.app.palette()
+	st := p.app.currentStatus()
 	active := p.app.store.ActiveID() == pr.ID
-	connected := p.app.currentStatus().ProfileID == pr.ID &&
-		p.app.currentStatus().State == engine.StateConnected
+	connected := st.ProfileID == pr.ID && st.State == engine.StateConnected
 	meta := pr.Meta()
 
 	name := canvas.NewText(pr.Name, pal.Text)
@@ -120,7 +123,21 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	if pr.Pinned {
 		bits = append(bits, "pinned")
 	}
-	details := canvas.NewText(strings.Join(bits, " · "), pal.TextMuted)
+	detailText := strings.Join(bits, " · ")
+	detailColor := pal.TextMuted
+	// A running profile shows its live engine state instead of a static line.
+	if st.ProfileID == pr.ID && st.State != engine.StateDisconnected {
+		badge := "● " + string(st.State)
+		if st.State == engine.StateReconnecting && st.Retries > 0 {
+			badge += fmt.Sprintf(" (retry %d)", st.Retries)
+		}
+		if st.State == engine.StateError && st.LastError != "" {
+			badge += ": " + truncate(st.LastError, 60)
+		}
+		detailText = badge + "\n" + detailText
+		detailColor = stateColor(pal, st.State)
+	}
+	details := canvas.NewText(detailText, detailColor)
 	details.TextSize = 11
 	if msg := pr.Validate(); msg != "" && !meta.Supports {
 		details.Text = tr("common.unsupported") + ": " + msg
@@ -269,8 +286,10 @@ func (p *profilesPage) updateActive(s engine.Status) {
 	if p == nil {
 		return
 	}
-	_ = s
-	if p.app.currentPage() == pageProfiles {
+	changed := s.State != p.lastShown.State || s.ProfileID != p.lastShown.ProfileID ||
+		s.Retries != p.lastShown.Retries || s.Active != p.lastShown.Active
+	p.lastShown = s
+	if changed && p.app.currentPage() == pageProfiles {
 		p.reload()
 	}
 }

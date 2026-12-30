@@ -261,6 +261,18 @@ func (e *Engine) session(ctx context.Context, rt *profileRuntime, p *model.Profi
 		}
 		if err != nil {
 			e.log.Errorf("session ended: %v", err)
+			// A tunnel type this build cannot run will never start on a retry, so
+			// stop the loop instead of backing off forever.
+			var unsup tunnel.ErrUnsupported
+			if errors.As(err, &unsup) {
+				e.mu.Lock()
+				e.state = StateError
+				e.status.LastError = err.Error()
+				e.mu.Unlock()
+				e.publish()
+				e.teardown()
+				return
+			}
 		}
 		e.mu.Lock()
 		e.status.Attempts++

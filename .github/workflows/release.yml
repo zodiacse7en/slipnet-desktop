@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-24.04
+            version: v0.1.0
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            version: v0.1.0
+          - name: windows-amd64
+            os: ubuntu-24.04
+            version: v0.1.0
+          - name: darwin-arm64
+            os: macos-14
+            version: v0.1.0
+          - name: darwin-amd64
+            os: macos-14
+            version: v0.1.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install Linux build deps
+        if: runner.os == 'Linux' && matrix.name != 'windows-amd64'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1-mesa-dev xorg-dev libxkbcommon-dev
+      - name: Install the Windows cross toolchain
+        if: matrix.name == 'windows-amd64'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64
+      - name: Build
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -e
+          out=dist/slipnet-desktop-${{ matrix.name }}
+          mkdir -p dist
+          if [ "${{ matrix.name }}" = "windows-amd64" ]; then
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=1 \
+              CC=x86_64-w64-mingw32-gcc \
+              go build -trimpath -ldflags "-s -w -H windowsgui" \
+                -o "$out.exe" ./cmd/slipnet-desktop
+          elif [ "${{ matrix.name }}" = "darwin-amd64" ]; then
+            GOARCH=amd64 CGO_ENABLED=1 CC="clang -arch x86_64" \
+              go build -trimpath -ldflags "-s -w" -o "$out" ./cmd/slipnet-desktop
+          else
+            go build -trimpath -ldflags "-s -w" -o "$out" ./cmd/slipnet-desktop
+          fi
+          ls -l dist
+      - name: Package
+        run: |
+          set -e
+          cd dist
+          bin=slipnet-desktop-${{ matrix.name }}
+          if [ -f "$bin.exe" ]; then
+            zip -q "$bin.zip" "$bin.exe"
+          else
+            tar -cJf "$bin.tar.xz" "$bin"
+          fi
+          sha256sum "$bin".* > "checksums-${{ matrix.name }}.txt"
+          cat "checksums-${{ matrix.name }}.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slipnet-desktop-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: slipnet-desktop-*
+          merge-multiple: true
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            SlipNet Desktop — a native Go/Fyne client for the SlipNet DNS tunnels.
+
+            Linux and macOS archives contain a single executable; the Windows build is
+            a GUI executable (no console window). See the README for the tunnel types
+            that are supported and for the system packages required to run the build.

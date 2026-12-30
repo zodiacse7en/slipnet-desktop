@@ -108,9 +108,13 @@ func (a *App) palette() Palette {
 	return a.pal
 }
 
-// build assembles the sidebar plus the page stack.
+// build assembles the sidebar plus the page stack. It is called once at startup
+// and again whenever the theme or language changes, so the whole window is
+// rebuilt from the current preferences.
 func (a *App) build() {
 	pal := a.palette()
+	a.nav = map[string]*widget.Button{}
+	a.pages = map[string]fyne.CanvasObject{}
 	a.stack = container.NewStack()
 	for _, id := range []string{pageHome, pageProfiles, pageScanner, pageLogs, pageSettings} {
 		a.pages[id] = a.page(id)
@@ -487,17 +491,9 @@ func (a *App) applyTheme(mode, accent, lang string) {
 	a.mu.Unlock()
 	a.fyneApp.Settings().SetTheme(newTheme(a.fyneApp, ThemeID(mode), accent))
 
-	// Rebuild the pages so every translated string and colour is picked up.
-	current := a.current
-	a.mu.Lock()
-	a.pages = map[string]fyne.CanvasObject{}
-	a.nav = map[string]*widget.Button{}
-	a.mu.Unlock()
-	a.stack = container.NewStack()
-	for _, id := range []string{pageHome, pageProfiles, pageScanner, pageLogs, pageSettings} {
-		a.pages[id] = a.page(id)
-		a.stack.Add(a.pages[id])
-	}
+	// Rebuild every page so the new colours and strings are picked up, then
+	// restore the page the user was looking at.
+	current := a.currentPage()
 	a.build()
 	if current == "" {
 		current = pageHome
