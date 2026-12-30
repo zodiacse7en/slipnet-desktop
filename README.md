@@ -170,6 +170,16 @@ internal/gui             Fyne UI: home, profiles, editor, scanner, logs, setting
 builds, produced by `.github/workflows/release.yml` for every `v*` tag and once a week.
 Each archive ships with a `checksums-*.txt` file.
 
+Windows ships two archives:
+
+- `slipnet-desktop-windows-amd64.zip` — the build to install. It carries the icon and
+  an application manifest that declares the program as `asInvoker`, so it never asks
+  for elevation.
+- `slipnet-desktop-windows-amd64-no-manifest.zip` — the same program and the same
+  icon with no manifest embedded. It exists as a diagnostic: if the first archive
+  ever refuses to start again, whether this one opens tells you whether the manifest
+  is still the cause. `slipnet-desktop.exe -version` prints which one you have.
+
 Apple Silicon and Intel macOS binaries are built on a Mac (the OpenGL framework is part
 of the system SDK, so no extra packages are needed):
 
@@ -186,6 +196,11 @@ sudo apt install -y mingw-w64
 GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
   go build -ldflags "-H windowsgui" -o slipnet-desktop.exe ./cmd/slipnet-desktop
 ```
+
+The release build embeds the icon and the manifest with
+[rsrc](https://github.com/akavel/rsrc), and `tools/winres.py` then checks the result
+against the documented manifest schema - a malformed manifest does not get ignored by
+Windows, it stops the program from starting at all.
 
 ## Notes and limitations
 
