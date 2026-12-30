@@ -27,7 +27,12 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libgl1-mesa-dev xorg-dev libxkbcommon-dev mingw-w64
+          # scrot and imagemagick are separate packages: an earlier revision asked
+          # for a non-existent "imagemagick-scrot", apt aborted the whole
+          # transaction, and the screenshot step silently produced nothing.
+          sudo apt-get install -y -qq \
+            libgl1-mesa-dev xorg-dev libxkbcommon-dev mingw-w64 \
+            xvfb x11-utils scrot imagemagick fonts-dejavu-core
       - name: Tidy and verify
         env:
           GOFLAGS: -mod=mod
@@ -35,20 +40,24 @@ jobs:
           go mod tidy
           go mod verify | tail -2
       - name: Vet
-        run: go vet ./...
+        run: go vet ./... 2>&1 | tee vet.log
       - name: Test
-        run: go test -race -timeout 600s ./... 2>&1 | tail -25
+        run: |
+          set -o pipefail
+          go test -race -timeout 600s -v ./... 2>&1 | tee test.log | tail -8
+          echo "packages ok: $(grep -c '^ok\|no test files' test.log)"
+          echo "tests passed: $(grep -c -- '--- PASS' test.log)"
+          echo "tests failed: $(grep -c -- '--- FAIL' test.log)"
       - name: Build
-        run: go build -o bin/slipnet-desktop ./cmd/slipnet-desktop
+        run: go build -o bin/slipnet-desktop ./cmd/slipnet-desktop 2>&1 | tee build.log
       - name: Smoke test the binary
-        run: ./bin/slipnet-desktop -version
+        run: ./bin/slipnet-desktop -version 2>&1 | tee version.log
       # The GUI cannot be exercised by unit tests, so start it for real on a
       # virtual display: this catches driver, theme and layout failures that a
       # plain `go build` never sees.
       - name: GUI smoke test
         run: |
           set +e
-          sudo apt-get install -y -qq xvfb x11-utils imagemagick-scrot fonts-dejavu-core
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
           sleep 3
           export DISPLAY=:99
@@ -77,7 +86,10 @@ jobs:
           rss=${r2:-0}
           rss=$(( ${rss:-0} / 1024 ))
           if [ "$status" = "alive" ]; then
-            scrot -o /tmp/gui.png 2>/dev/null || import -window root /tmp/gui.png 2>/dev/null
+            scrot -o /tmp/gui.png 2>/dev/null \
+              || import -window root /tmp/gui.png 2>/dev/null \
+              || xwd -root -silent 2>/dev/null | convert xwd:- /tmp/gui.png 2>/dev/null
+            test -s /tmp/gui.png || echo "::warning::no screenshot was captured"
             # SIGQUIT makes Go print every goroutine stack, which pinpoints a
             # runaway loop without needing a debugger.
             kill -QUIT "$pid" 2>/dev/null
@@ -99,9 +111,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Every evidence file is concatenated in order, so a step that produced
+          # nothing is visible as an empty section instead of a silently blank report.
+          {
+            echo "### go vet"
+            tail -c 3000 vet.log 2>/dev/null || echo "(vet produced no output)"
+            echo
+            echo "### go test -race -v"
+            grep -E '^(ok|FAIL|--- FAIL|--- PASS|PASS)' test.log 2>/dev/null | tail -60 \
+              || echo "(no test log)"
+            echo "tests passed: $(grep -c -- '--- PASS' test.log 2>/dev/null)"
+            echo "tests failed: $(grep -c -- '--- FAIL' test.log 2>/dev/null)"
+            echo
+            echo "### build and version"
+            cat build.log version.log 2>/dev/null
+            echo
+            echo "### gui smoke"
+            tr -d '\000' < report.txt 2>/dev/null || echo "(no gui report)"
+            echo
+            echo "screenshot: $([ -s /tmp/gui.png ] && stat -c '%s bytes' /tmp/gui.png || echo MISSING)"
+          } > evidence.txt
           {
             printf '## Build report\n\n```text\n'
-            { cat cross.log 2>/dev/null; echo; iconv -c -f utf-8 -t utf-8 report.txt 2>/dev/null | tr -d '\000'; } | head -c 24000
+            head -c 24000 evidence.txt
             printf '\n```\n'
           } > report.md
           # The Actions log host is not reachable from the automation that reads
