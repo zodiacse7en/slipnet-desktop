@@ -78,7 +78,10 @@ jobs:
             sleep 3
             kill -9 "$pid" 2>/dev/null
           fi
-          [ "${cpu:-999}" -le 45 ] && cpuverdict="OK (${cpu}%, rss ${rss}kB)" || cpuverdict="HOT (${cpu}%, rss ${rss}kB)"
+          if [ "${cpu:-999}" -le 45 ]; then cpuverdict="OK"; else cpuverdict="HOT"; fi
+          # Annotations survive even when the commit comment cannot be created, and
+          # they are visible in the API without the log host being reachable.
+          echo "::notice::GUI process=$status cpu=${cpu}% rss=${rss}kB verdict=${cpuverdict}"
           {
             echo "GUI process: $status"
             echo "GUI cpu: $cpuverdict"
@@ -95,7 +98,8 @@ jobs:
             printf '## Build report\n\n```text\n'
             cat cross.log 2>/dev/null
             echo
-            cat report.txt 2>/dev/null
+            # A goroutine dump can carry stray bytes that jq rejects as invalid UTF-8.
+            iconv -c -f utf-8 -t utf-8 report.txt 2>/dev/null | tr -d '\000'
             printf '\n```'
           } > report.md
           jq -n --arg body "$(cat report.md)" '{body: $body}' > payload.json
@@ -110,8 +114,14 @@ jobs:
           if-no-files-found: ignore
       - name: Enforce the GUI smoke test
         run: |
-          grep -q "^GUI process: alive" report.txt
-          grep -q "^GUI cpu: OK" report.txt
+          if ! grep -q "^GUI process: alive" report.txt; then
+            echo "::error::the GUI did not stay up — see gui.log in the report comment"
+            exit 1
+          fi
+          if ! grep -q "^GUI cpu: OK" report.txt; then
+            echo "::error::the GUI is burning CPU while idle — check the goroutine dump"
+            exit 1
+          fi
 
   cross:
     name: Cross-compile check
