@@ -92,6 +92,7 @@ var translations = map[string]map[string]string{
 		"settings.accent":  "رنگ تأکید",
 		"settings.storage": "فایل پیکربندی",
 		"about.title":      "درباره اسلیپ‌نت",
+	},
 }
 
 var i18n = &bundle{lang: "en", strings: map[string]string{}}
