@@ -83,6 +83,7 @@ type Engine struct {
 	settings  model.Settings
 
 	watchers map[string]*profileRuntime
+	wake     *keepAwake
 }
 
 type profileRuntime struct {
@@ -103,6 +104,7 @@ func New(store *model.Store, bus *logx.Bus) *Engine {
 		subs:     map[chan Status]struct{}{},
 		settings: store.Settings(),
 		watchers: map[string]*profileRuntime{},
+		wake:     newKeepAwake(bus.Logger("keepawake")),
 	}
 }
 
@@ -370,7 +372,12 @@ func (e *Engine) attempt(ctx context.Context, p *model.Profile) error {
 	e.mu.Lock()
 	e.state = StateConnected
 	e.status.LastError = ""
+	blockSleep := e.settings.KeepAwake
 	e.mu.Unlock()
+	if blockSleep {
+		// A suspended laptop drops the tunnel and the DNS session with it.
+		e.wake.start()
+	}
 	e.publish()
 	e.log.Infof("connected — SOCKS5 %s", e.Status().ProxyAddr)
 
@@ -469,6 +476,7 @@ func (e *Engine) isStopped() bool {
 
 // teardown releases the exit and the listeners of the current attempt.
 func (e *Engine) teardown() {
+	e.wake.stop()
 	e.mu.Lock()
 	exit := e.exit
 	socks := e.socks

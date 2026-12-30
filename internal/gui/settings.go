@@ -109,6 +109,11 @@ func newSettingsPage(a *App) *settingsPage {
 	minCheck.OnChanged = func(on bool) {
 		mutate(func(x *model.Settings) { x.StartMinimized = on })
 	}
+	wakeCheck := widget.NewCheck("", nil)
+	wakeCheck.Checked = st.KeepAwake
+	wakeCheck.OnChanged = func(on bool) {
+		mutate(func(x *model.Settings) { x.KeepAwake = on })
+	}
 	trayCheck := widget.NewCheck("", nil)
 	trayCheck.Checked = st.MinimizeToTray
 	trayCheck.OnChanged = func(on bool) {
@@ -164,6 +169,7 @@ func newSettingsPage(a *App) *settingsPage {
 	tuning := newPanel(pal, container.NewVBox(
 		sectionTitle(pal, tr("nav.logs")),
 		row(pal, tr("settings.debug"), debugCheck),
+		row(pal, tr("settings.keepawake"), wakeCheck),
 		row(pal, tr("settings.dns"), resolverEntry),
 	))
 

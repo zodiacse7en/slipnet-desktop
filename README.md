@@ -58,6 +58,20 @@ pure-Go DirectX driver) or a MinGW toolchain with cgo enabled.
 
 ## Use
 
+### Headless mode
+
+The same engine can run without a window, which is how the upstream Go CLI is
+used on a server or over SSH:
+
+```sh
+slipnet-desktop -tunnel 'slipnet://AAAA…' --debug
+# SOCKS5 state, proxy address and byte counters are printed as they change
+```
+
+Ctrl-C disconnects cleanly. `-config` chooses where profiles and settings live.
+
+### Interface
+
 1. **Profiles → Import** and paste one or more `slipnet://…` lines copied from the Android
    app (long-press a profile → share), or add one by hand.
 2. Pick a profile and press **Connect**. The status bar shows the SOCKS5 address, which
@@ -98,6 +112,8 @@ scorers back into the selected profile.
   samples.
 - Local ports, host, UDP relay and the HTTP proxy are configurable in **Settings**; the
   profile's own `listen` fields override them when set.
+- **Block suspend while connected** asks the platform to hold off sleep for the length of
+  a session (`systemd-inhibit` on Linux, `caffeinate` on macOS; a no-op elsewhere).
 
 ## Layout
 
@@ -115,6 +131,13 @@ internal/engine          connect/reconnect/watchdog, status fan-out, counters
 internal/scanner         resolver scoring and end-to-end tunnel tests
 internal/gui             Fyne UI: home, profiles, editor, scanner, logs, settings
 ```
+
+## Prebuilt binaries
+
+[Releases](../../releases) carry `linux-amd64`, `linux-arm64`, `windows-amd64`,
+`darwin-amd64` and `darwin-arm64` builds, produced by `.github/workflows/release.yml`
+for every `v*` tag and once a week on the main branch. Each archive ships with a
+`checksums-*.txt` file.
 
 ## Notes and limitations
 

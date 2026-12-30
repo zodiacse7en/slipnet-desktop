@@ -277,6 +277,7 @@ var english = map[string]string{
 	"settings.http_port": "HTTP port",
 	"settings.udp":     "Allow SOCKS5 UDP (not tunneled)",
 	"settings.debug":   "Debug logging",
+	"settings.keepawake": "Block suspend while connected",
 	"settings.autoconnect": "Auto-connect profile",
 	"settings.start_min": "Start minimized",
 	"settings.tray":    "Minimize to tray",
