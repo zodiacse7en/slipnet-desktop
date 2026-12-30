@@ -55,8 +55,12 @@ jobs:
           rc=0
           case "${{ matrix.name }}" in
             windows-amd64)
+              # -extldflags=-static bundles libwinpthread/libgcc into the exe;
+              # without it the build aborts on a clean Windows machine with a
+              # "libwinpthread-1.dll was not found" error.
               GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
-                go build -ldflags "-H windowsgui" -o "dist/$bin.exe" ./cmd/slipnet-desktop 2>&1 | tee build.log || rc=$? ;;
+                go build -ldflags "-s -w -H windowsgui -extldflags=-static" \
+                -o "dist/$bin.exe" ./cmd/slipnet-desktop 2>&1 | tee build.log || rc=$? ;;
             *)
               go build -o "dist/$bin" ./cmd/slipnet-desktop 2>&1 | tee build.log || rc=$? ;;
           esac

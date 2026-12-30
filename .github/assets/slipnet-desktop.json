@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "activeProfileId": "profile-smoke-dnstt",
+  "nextOrder": 3,
+  "settings": {
+    "theme": "dark",
+    "language": "en",
+    "accent": "blue",
+    "proxyHost": "127.0.0.1",
+    "proxyPort": 0,
+    "httpProxy": true,
+    "httpPort": 10881,
+    "autoConnect": "",
+    "startMinimized": false,
+    "minimizeToTray": false,
+    "allowUdp": false,
+    "debugLog": true,
+    "keepAwake": false,
+    "defaultResolver": "",
+    "windowSize": [1180, 780]
+  },
+  "profiles": [
+    {
+      "id": "profile-smoke-dnstt",
+      "name": "Smoke DNSTT",
+      "version": "v30",
+      "tunnelType": "dnstt",
+      "domain": "t.example.org",
+      "resolvers": [
+        { "host": "8.8.8.8", "port": 53 },
+        { "host": "1.1.1.1", "port": 53 },
+        { "host": "9.9.9.9", "port": 53 }
+      ],
+      "authoritativeMode": false,
+      "keepAliveInterval": 18,
+      "congestionControl": "bbr",
+      "gsoEnabled": true,
+      "tcpListenPort": 10880,
+      "tcpListenHost": "127.0.0.1",
+      "dnsttPublicKey": "hRwwRZld8MH3taKZ7G0cPUL2tIwVXvDfPJU1fM2HmqM=",
+      "dnsPayloadSize": 1200,
+      "resolverMode": "roundrobin",
+      "rrSpreadCount": 2,
+      "dnsTransport": "udp",
+      "sshEnabled": false,
+      "sshPort": 22,
+      "sshAuthType": "password",
+      "sortOrder": 1,
+      "isActive": true,
+      "createdAt": 1767139200000,
+      "updatedAt": 1767139200000
+    },
+    {
+      "id": "profile-smoke-socks",
+      "name": "Smoke SOCKS5",
+      "version": "v30",
+      "tunnelType": "socks5",
+      "domain": "203.0.113.10",
+      "resolvers": [],
+      "keepAliveInterval": 18,
+      "congestionControl": "bbr",
+      "tcpListenPort": 10882,
+      "tcpListenHost": "127.0.0.1",
+      "socks5ServerPort": 1080,
+      "sshEnabled": false,
+      "sortOrder": 2,
+      "isActive": false,
+      "createdAt": 1767139200000,
+      "updatedAt": 1767139200000
+    }
+  ]
+}
