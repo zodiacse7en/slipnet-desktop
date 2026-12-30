@@ -109,9 +109,6 @@ func wsAccept(key string) string {
 	return base64.StdEncoding.EncodeToString(h[:])
 }
 
-// Get returns a response header by name, case-insensitively.
-func (h *httpHeader) Get(name string) string { return h.Header[strings.ToLower(name)] }
-
 // httpHeader is the tiny response type used for the upgrade handshake.
 type httpHeader struct {
 	Status     string
