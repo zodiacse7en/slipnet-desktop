@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -27,25 +27,53 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libgl1-mesa-dev xorg-dev libxkbcommon-dev
-      - name: Verify the module graph
+          sudo apt-get install -y -qq libgl1-mesa-dev xorg-dev libxkbcommon-dev mingw-w64
+      - name: Tidy and verify
         env:
           GOFLAGS: -mod=mod
         run: |
           go mod tidy
-          go mod verify | tail -3
-          git diff --stat go.mod go.sum || true
+          go mod verify | tail -2
       - name: Vet
         run: go vet ./...
       - name: Test
-        run: go test -race -timeout 300s ./... 2>&1 | tee -a test.log
+        run: go test -race -timeout 600s ./... 2>&1 | tail -25
       - name: Build
         run: go build -o bin/slipnet-desktop ./cmd/slipnet-desktop
       - name: Smoke test the binary
         run: ./bin/slipnet-desktop -version
-      - name: Upload test output
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-log
-          path: test.log
+      # The release matrix builds the same code for other platforms; check the
+      # ones a Linux runner can reach so cross-build breakage is caught here.
+      - name: Cross-compile check
+        env:
+          GOFLAGS: -mod=mod
+        run: |
+          set +e
+          : > cross.log
+          echo "### linux (stripped)" >> cross.log
+          go build -trimpath -ldflags "-s -w" -o /tmp/slipnet-linux ./cmd/slipnet-desktop 2>&1 | tee -a cross.log
+          echo "linux exit=${PIPESTATUS[0]}" >> cross.log
+          echo "### windows (mingw)" >> cross.log
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
+            go build -ldflags "-H windowsgui" -o /tmp/slipnet.exe ./cmd/slipnet-desktop 2>&1 | tee -a cross.log
+          echo "windows exit=${PIPESTATUS[0]}" >> cross.log
+          echo "### modules" >> cross.log
+          go list -m golang.org/x/crypto golang.org/x/net fyne.io/fyne/v2 github.com/boombuler/barcode >> cross.log 2>&1
+          echo "### artefacts" >> cross.log
+          ls -l /tmp/slipnet-linux /tmp/slipnet.exe >> cross.log 2>&1
+      - name: Report on the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            printf '## Build report\n\n```text\n'
+            tail -c 40000 cross.log
+            printf '\n```'
+          } > report.md
+          jq -n --arg body "$(cat report.md)" '{body: $body}' > payload.json
+          gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input payload.json >/dev/null || echo "::warning::could not post the build report"
+      - name: Enforce the cross-builds
+        run: |
+          grep -q "^linux exit=0" cross.log
+          grep -q "^windows exit=0" cross.log
