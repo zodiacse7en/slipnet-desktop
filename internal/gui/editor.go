@@ -80,7 +80,7 @@ func (e *editor) check(label string, get func() bool, set func(bool)) {
 	})
 }
 
-func (e *editor) select(label string, options []string, get func() string, set func(string)) {
+func (e *editor) choice(label string, options []string, get func() string, set func(string)) {
 	sel := widget.NewSelect(options, nil)
 	if cur := get(); cur != "" {
 		sel.SetSelected(cur)
@@ -126,7 +126,7 @@ func (a *App) editProfile(p *model.Profile) {
 	e := &editor{app: a, p: p}
 	e.section(tr("editor.section_basic"))
 	e.text(tr("editor.name"), func() string { return p.Name }, func(v string) { p.Name = v })
-	e.select(tr("editor.tunnel"), tunnelNames(), func() string { return p.Meta().Name }, func(v string) {
+	e.choice(tr("editor.tunnel"), tunnelNames(), func() string { return p.Meta().Name }, func(v string) {
 		if id, ok := tunnelIDByName(v); ok && id != p.Tunnel {
 			p.Tunnel = id
 			a.store.SaveProfile(p)
@@ -143,22 +143,22 @@ func (a *App) editProfile(p *model.Profile) {
 		e.text(tr("editor.pubkey"), func() string { return p.DNSTTPublicKey }, func(v string) { p.DNSTTPublicKey = v })
 		e.resolverField(p)
 		e.section(tr("editor.section_dns"))
-		e.select(tr("editor.transport"), []string{"udp", "tcp", "dot", "doh"}, func() string { return p.DNSTransport }, func(v string) { p.DNSTransport = v })
+		e.choice(tr("editor.transport"), []string{"udp", "tcp", "dot", "doh"}, func() string { return p.DNSTransport }, func(v string) { p.DNSTransport = v })
 		e.text(tr("editor.doh_url"), func() string { return p.DoHURL }, func(v string) { p.DoHURL = v })
 		e.check(tr("editor.authoritative"), func() bool { return p.AuthoritativeMode }, func(v bool) { p.AuthoritativeMode = v })
 		if p.Tunnel == model.TunnelNoizDNS || p.Tunnel == model.TunnelNoizDNSSSH {
 			e.check(tr("editor.stealth"), func() bool { return p.NoizStealth }, func(v bool) { p.NoizStealth = v })
 		}
 		e.num(tr("editor.payload_size"), func() int { return p.DNSPayloadSize }, func(v int) { p.DNSPayloadSize = v })
-		e.select(tr("editor.resolver_mode"), []string{"roundrobin", "fanout"}, func() string { return p.ResolverMode }, func(v string) { p.ResolverMode = v })
+		e.choice(tr("editor.resolver_mode"), []string{"roundrobin", "fanout"}, func() string { return p.ResolverMode }, func(v string) { p.ResolverMode = v })
 		e.num(tr("editor.spread"), func() int { return p.RRSpreadCount }, func(v int) { p.RRSpreadCount = v })
 		e.check(tr("editor.gso"), func() bool { return p.GSOEnabled }, func(v bool) { p.GSOEnabled = v })
-		e.select(tr("editor.cc"), []string{"bbr", "dcubic"}, func() string { return p.CongestionControl }, func(v string) { p.CongestionControl = v })
+		e.choice(tr("editor.cc"), []string{"bbr", "dcubic"}, func() string { return p.CongestionControl }, func(v string) { p.CongestionControl = v })
 		e.num(tr("editor.keepalive"), func() int { return p.KeepAliveInterval }, func(v int) { p.KeepAliveInterval = v })
 		if p.Tunnel == model.TunnelVayDNS || p.Tunnel == model.TunnelVayDNSSSH {
 			e.section(tr("editor.section_vaydns"))
 			e.check(tr("editor.vay_compat"), func() bool { return p.VayCompat }, func(v bool) { p.VayCompat = v })
-			e.select(tr("editor.vay_record"), []string{"txt", "cname", "a", "aaaa", "mx", "ns", "srv", "null", "caa"},
+			e.choice(tr("editor.vay_record"), []string{"txt", "cname", "a", "aaaa", "mx", "ns", "srv", "null", "caa"},
 				func() string { return p.VayRecordType }, func(v string) { p.VayRecordType = v })
 			e.num(tr("editor.vay_qname"), func() int { return p.VayMaxQnameLen }, func(v int) { p.VayMaxQnameLen = v })
 			e.real(tr("editor.vay_rps"), func() float64 { return p.VayRPS }, func(v float64) { p.VayRPS = v })
@@ -200,7 +200,7 @@ func (a *App) editProfile(p *model.Profile) {
 			e.password(tr("editor.ssh_pass"), func() string { return p.SSHPass }, func(v string) { p.SSHPass = v })
 			e.text(tr("editor.ssh_host"), func() string { return p.SSHHost }, func(v string) { p.SSHHost = v })
 			e.num(tr("editor.ssh_port"), func() int { return p.SSHPort }, func(v int) { p.SSHPort = v })
-			e.select(tr("editor.ssh_auth_type"), []string{"password", "key"}, func() string { return p.SSHAuthType }, func(v string) { p.SSHAuthType = v })
+			e.choice(tr("editor.ssh_auth_type"), []string{"password", "key"}, func() string { return p.SSHAuthType }, func(v string) { p.SSHAuthType = v })
 			e.multi(tr("editor.ssh_key"), 5, func() string { return p.SSHPrivateKey }, func(v string) { p.SSHPrivateKey = v })
 			e.password(tr("editor.ssh_key_pass"), func() string { return p.SSHKeyPass }, func(v string) { p.SSHKeyPass = v })
 
