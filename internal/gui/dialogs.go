@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"runtime"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -19,7 +20,6 @@ import (
 
 	"github.com/zodiacse7en/slipnet-desktop/internal/logx"
 	"github.com/zodiacse7en/slipnet-desktop/internal/model"
-	"github.com/zodiacse7en/slipnet-desktop/internal/scanner"
 )
 
 // importDialog accepts one or more slipnet:// (or vless://) configs, which is how
@@ -145,7 +145,7 @@ func (a *App) aboutDialog() {
 		wrapLabel(pal, fmt.Sprintf("%s: https://github.com/anonvector/SlipNet\n%s: %s\n%s: %s",
 			tr("about.upstream"), tr("about.repo"), "https://github.com/zodiacse7en/slipnet-desktop",
 			tr("settings.storage"), a.store.Path())),
-		wrapLabel(pal, fmt.Sprintf("Built with Go %s, Fyne %s", runtimeVersion(), fyneVersion())),
+		wrapLabel(pal, "Built with "+runtime.Version()+" and Fyne 2.6"),
 	)
 	d := dialog.NewCustom(tr("about.title"), tr("common.close"), container.NewPadded(body), a.win)
 	d.Resize(fyne.NewSize(560, 420))
@@ -158,12 +158,3 @@ func wrapLabel(pal Palette, text string) *widget.Label {
 	l.Wrapping = fyne.TextWrapWord
 	return l
 }
-
-// scanHelp explains the scanner requirements next to the results table.
-func scanHelp() string {
-	return "A resolver must answer UDP, allow TXT lookups, support EDNS(0) large " +
-		"payloads, return a real NXDOMAIN for random names, not truncate large " +
-		"answers, and reply quickly. Each pass scores one point, out of 6."
-}
-
-var _ = scanner.BuiltIn

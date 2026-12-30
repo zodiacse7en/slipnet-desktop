@@ -197,6 +197,13 @@ var english = map[string]string{
 	"editor.gso":              "GSO enabled",
 	"editor.cc":               "Congestion control",
 	"editor.not_supported":    "This tunnel type needs a core that is not built for desktop yet.",
+	"editor.info_import":      "Paste one or more slipnet:// or vless:// configs exported from the Android app.",
+	"editor.info_export":      "These configs can be imported by the Android app or the SlipNet CLI.",
+	"editor.socks_server_port": "Remote SOCKS5 port",
+	"editor.ssh_auth_type":    "SSH auth type",
+	"editor.info_ssh":         "SSH is dialled directly; wrap it in TLS, WebSocket or HTTP CONNECT below.",
+	"editor.info_socks":       "Traffic is chained to the remote SOCKS5 proxy at domain:port.",
+	"editor.info_doh":         "DNS only: a local stub resolver forwards every query over HTTPS.",
 
 	"scanner.title":       "DNS Scanner",
 	"scanner.domain":      "Domain",

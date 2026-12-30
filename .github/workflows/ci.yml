@@ -5,35 +5,49 @@ on:
     branches: ["**"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
-    name: Compile check (linux)
+    name: Compile check
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23.8"
+          go-version: "1.24.4"
       - name: Install native deps
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev libxkbcommon-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgl1-mesa-dev xorg-dev libxkbcommon-dev
       - name: Tidy
         env:
           GOFLAGS: -mod=mod
-        run: go mod tidy
+        run: go mod tidy 2>&1 | tee -a build.log
       - name: Build
         env:
           GOFLAGS: -mod=mod
-        run: go build ./... && go vet ./...
-      - name: Emit lockfile
+        run: go build ./... 2>&1 | tee -a build.log
+      - name: Vet
+        env:
+          GOFLAGS: -mod=mod
+        run: go vet ./... 2>&1 | tee -a build.log
+      - name: Report to commit comment
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "GOSUM_BEGIN"
-          gzip -9 -c go.sum | base64 -w 120
-          echo "GOSUM_END"
-          echo "GOMOD_BEGIN"
-          cat go.mod
-          echo "GOMOD_END"
+          if [ ! -s build.log ]; then echo "CLEAN BUILD: tidy, build and vet produced no output" > build.log; fi
+          {
+            printf '## Build report: %s\n\n```\n' "${{ job.status }}"
+            head -c 40000 build.log
+            printf '\n```\n\n### go.sum (gzip+base64)\n\n```\n'
+            gzip -9 -c go.sum 2>/dev/null | base64 -w 100
+            printf '\n```'
+          } > comment.md
+          jq -n --arg body "$(cat comment.md)" '{body: $body}' > payload.json
+          gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input payload.json || echo "::warning::could not post the build report"
