@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -103,7 +104,12 @@ func OpenStore(dir string) (*Store, error) {
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return nil, fmt.Errorf("parse %s: %w (fix or remove the file)", s.path, err)
 	}
-	if disk.Settings == (Settings{}) {
+	// DeepEqual rather than ==: Settings now carries the resolver pool, and a
+	// struct containing a slice is not comparable — that broke the build in every
+	// package that imports model. The test itself is still "did this file have no
+	// settings block at all", which per-field repair would not express: ProxyPort
+	// of 0 is a meaningful value (use the profile's port), not a missing one.
+	if reflect.DeepEqual(disk.Settings, Settings{}) {
 		disk.Settings = DefaultSettings()
 	}
 	if disk.NextOrder == 0 {
