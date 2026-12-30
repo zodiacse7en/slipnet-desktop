@@ -28,6 +28,11 @@ type Settings struct {
 	DebugLog       bool  `json:"debugLog"`
 	KeepAwake      bool  `json:"keepAwake"`
 	DefaultResolver string `json:"defaultResolver"`
+	// ResolverPool is the shared set of DNS entry points, kept as
+	// "host[:port[:auth]]" strings. Scanning and profiles both draw from it, so a
+	// user who has found working resolvers once does not have to paste them into
+	// every profile.
+	ResolverPool []string `json:"resolverPool"`
 	WindowSize     [2]int   `json:"windowSize"`
 }
 

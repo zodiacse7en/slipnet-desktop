@@ -122,6 +122,20 @@ Tick *end-to-end* to build a real tunnel per candidate and make one HTTPS reques
 it — that is the only check that proves the path works. **Apply best** writes the top
 scorers back into the selected profile.
 
+#### DNS pool
+
+Under the scan options, the **DNS pool** box holds the resolvers this machine has found
+worth keeping. It lives in the settings file and is shared by every profile, so a pool you
+have tuned once does not have to be pasted into each new server:
+
+* **Save pool** stores the box; blank lines, comments and duplicates are dropped.
+* **Best to pool** adds the resolvers that scored 5/6 or better in the last scan.
+* **Use pool** appears beside the resolver list in the profile editor and merges the pool
+  into that profile, keeping whatever the profile already listed first.
+
+The pool takes the same `host[:port[:authoritative]]` lines as a profile, including IPv6,
+written bare or bracketed: `[2001:4860:4860::8888]:53:1`.
+
 ### Engine
 
 - Reconnects with exponential backoff (1 s → 30 s) and never leaves a stale listener behind.

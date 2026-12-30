@@ -158,6 +158,17 @@ func (e *Engine) Subscribe() (<-chan Status, func()) {
 		e.mu.Lock()
 		if _, ok := e.subs[ch]; ok {
 			delete(e.subs, ch)
+			// Drain before closing. A closed channel keeps delivering whatever it
+			// still holds, so a subscriber that cancelled during a session would
+			// read the last status it had been handed as if it were live — which
+			// in the GUI means repainting a stale state after unsubscribe.
+			for more := true; more; {
+				select {
+				case <-ch:
+				default:
+					more = false
+				}
+			}
 			close(ch)
 		}
 		e.mu.Unlock()

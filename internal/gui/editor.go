@@ -114,7 +114,11 @@ func (e *editor) info(text string) {
 }
 
 // editProfile opens (or reopens) the profile form.
-func (a *App) editProfile(p *model.Profile) {
+func (a *App) editProfile(p *model.Profile) { a.editProfileNotice(p, "") }
+
+// editProfileNotice reopens the form pre-filled with a warning. The profile keeps
+// its edits, so the user fixes the complaint instead of retyping the config.
+func (a *App) editProfileNotice(p *model.Profile, warn string) {
 	pal := a.palette()
 	isNew := p == nil
 	if isNew {
@@ -123,9 +127,13 @@ func (a *App) editProfile(p *model.Profile) {
 		p = p.Clone()
 	}
 
-	// d is declared up front because the tunnel-type picker needs to dismiss this
-	// dialog before reopening the form for the new kind.
-	var d dialog.Dialog
+	// A different tunnel kind needs a different set of sections, so the choice is
+	// only recorded here and applied after the form is submitted. Doing it inside
+	// the field setter was wrong twice over: Fyne hides the dialog before the
+	// callback runs, so the second Hide released the window out from under the
+	// widgets the rest of applyFields was still reading, and the application
+	// crashed on save.
+	var switchTo string
 
 	e := &editor{app: a, p: p}
 	e.section(tr("editor.section_basic"))
@@ -135,16 +143,7 @@ func (a *App) editProfile(p *model.Profile) {
 		if !ok || id == p.Tunnel {
 			return
 		}
-		// The form shows different sections per tunnel kind, so start a fresh
-		// dialog instead of leaving stale controls behind.
-		p.Tunnel = id
-		if err := a.store.SaveProfile(p); err != nil {
-			a.bus.Logf(logx.LevelWarn, "ui", "switching tunnel type: %v", err)
-		}
-		if d != nil {
-			d.Hide()
-		}
-		a.editProfile(p)
+		switchTo = id
 	})
 	e.text(tr("editor.domain"), func() string { return p.Domain }, func(v string) { p.Domain = v })
 	if !p.Meta().Supports {
@@ -252,7 +251,7 @@ func (a *App) editProfile(p *model.Profile) {
 	scroll := container.NewVScroll(form)
 	scroll.SetMinSize(fyne.NewSize(680, 460))
 
-	notice := canvas.NewText("", pal.TextMuted)
+	notice := canvas.NewText(warn, pal.Warning)
 	notice.TextSize = 12
 	content := container.NewVBox(container.NewPadded(scroll), container.NewPadded(notice))
 
@@ -266,7 +265,7 @@ func (a *App) editProfile(p *model.Profile) {
 		title = tr("editor.title_new")
 	}
 
-	d = dialog.NewCustomConfirm(title, tr("editor.save"), tr("editor.cancel"), content, func(ok bool) {
+	d := dialog.NewCustomConfirm(title, tr("editor.save"), tr("editor.cancel"), content, func(ok bool) {
 		if !ok {
 			return
 		}
@@ -274,17 +273,26 @@ func (a *App) editProfile(p *model.Profile) {
 		if p.Name == "" {
 			p.Name = p.Domain
 		}
+		if switchTo != "" {
+			// The dialog is already closed at this point, so opening a fresh form
+			// for the new kind is safe; touching d is not.
+			p.Tunnel = switchTo
+			if err := a.store.SaveProfile(p); err != nil {
+				a.bus.Logf(logx.LevelWarn, "ui", "switching tunnel type: %v", err)
+			}
+			a.profiles.reload()
+			a.editProfileNotice(p, "")
+			return
+		}
 		if msg := p.Validate(); msg != "" {
-			notice.Text = "⚠ " + msg
-			notice.Color = pal.Warning
-			notice.Refresh()
-			d.Refresh()
 			if p.Meta().Supports {
 				// Still store it: users often add the key later.
 				_ = a.store.SaveProfile(p)
 				a.profiles.reload()
-				return
 			}
+			// Reopening with the complaint is the only way to show it: the window
+			// this callback runs in has already been hidden by Fyne.
+			a.editProfileNotice(p, "⚠ "+msg)
 			return
 		}
 		if err := a.store.SaveProfile(p); err != nil {
@@ -325,8 +333,24 @@ func (e *editor) resolverField(p *model.Profile) {
 		}
 		entry.SetText(model.RenderResolvers(rs))
 	})
+	// The pool is the user's own list of resolvers that were found to work, kept on
+	// the Scanner page; a new profile should start from it rather than from the
+	// built-in public list every time.
+	pool := widget.NewButtonWithIcon(tr("scanner.pool_use"), theme.ListIcon(), func() {
+		st := e.app.store.Settings()
+		extra := st.PoolResolvers()
+		if len(extra) == 0 {
+			e.app.infoDialog(tr("scanner.pool"), "The pool is empty — scan and save some resolvers first.")
+			return
+		}
+		mine := parseResolverLines(entry.Text)
+		// Merged rather than replaced: whatever the profile already had stays first,
+		// because an operator who listed an authoritative resolver means it.
+		entry.SetText(model.RenderResolvers(model.MergeResolvers(mine, extra, 0)))
+	})
 	e.opts = append(e.opts, field{
-		item: widget.NewFormItem(tr("editor.resolvers"), container.NewBorder(nil, nil, nil, btn, entry)),
+		item: widget.NewFormItem(tr("editor.resolvers"),
+			container.NewBorder(nil, nil, nil, container.NewHBox(container.NewPadded(btn), container.NewPadded(pool)), entry)),
 		apply: func() {
 			p.Resolvers = parseResolverLines(entry.Text)
 		},

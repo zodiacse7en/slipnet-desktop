@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/zodiacse7en/slipnet-desktop/internal/engine"
@@ -171,6 +172,12 @@ func TestBoundedBoxCapsTheRequestedWidth(t *testing.T) {
 }
 
 func TestFieldRowKeepsTheLabelColumnStable(t *testing.T) {
+	// An Entry builds its renderer on the first MinSize call, which needs a theme
+	// and a driver; with no app running that dereferences a nil and panics the
+	// whole test binary rather than failing one case.
+	app := test.NewApp()
+	defer app.Quit()
+
 	// The caption lives in a fixed column so that fields line up; the row must not
 	// grow with the width of the caption.
 	wide := fieldRow(NewPalette(ThemeDark, "blue"), "A very long caption for a field", widget.NewEntry())

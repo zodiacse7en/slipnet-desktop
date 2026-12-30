@@ -226,6 +226,46 @@ func splitResolverHost(part string) (host string, rest []string) {
 	return strings.TrimSpace(fields[0]), append(fields[1:], rest...)
 }
 
+// PoolResolvers parses the shared resolver pool into resolvers, filling in the
+// default port. Entries that do not name a host are dropped rather than
+// half-parsed, so one bad line cannot break the whole pool.
+func (s Settings) PoolResolvers() []Resolver {
+	return ParseResolvers(strings.Join(s.ResolverPool, ","))
+}
+
+// MergeResolvers appends extra to base, dropping any resolver whose host and port
+// are already listed, and keeps at most limit entries (limit <= 0 means no cap).
+// Profiles use it to adopt the pool without ending up with the same public
+// resolver three times.
+func MergeResolvers(base, extra []Resolver, limit int) []Resolver {
+	seen := make(map[string]bool, len(base))
+	out := make([]Resolver, 0, len(base)+len(extra))
+	key := func(r Resolver) string {
+		if r.Port == 0 {
+			return r.Host + ":53"
+		}
+		return r.Host + ":" + strconv.Itoa(r.Port)
+	}
+	for _, r := range base {
+		if r.Host == "" || seen[key(r)] {
+			continue
+		}
+		seen[key(r)] = true
+		out = append(out, r)
+	}
+	for _, r := range extra {
+		if r.Host == "" || seen[key(r)] {
+			continue
+		}
+		seen[key(r)] = true
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // RenderResolvers is the inverse of ParseResolvers.
 func RenderResolvers(rs []Resolver) string {
 	parts := make([]string, 0, len(rs))

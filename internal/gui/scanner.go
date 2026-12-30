@@ -35,6 +35,7 @@ type scannerPage struct {
 	transport  *widget.Select
 	dohURL     *widget.Entry
 	resolverTx *widget.Entry
+	poolTx     *widget.Entry
 	concurrency *widget.Entry
 	e2eCheck   *widget.Check
 
@@ -192,13 +193,31 @@ func newScannerPage(a *App) *scannerPage {
 	s.table.SetColumnWidth(4, 100)
 	s.table.SetColumnWidth(5, 200)
 
+	// The pool is the client-wide resolver list. The dnstt.xyz app keeps a similar
+	// "DNS server list" with latency results attached, because the people who need
+	// a desktop tunnel client are the same people re-entering the same working
+	// resolvers into every profile by hand.
+	s.poolTx = widget.NewMultiLineEntry()
+	s.poolTx.SetMinRowsVisible(4)
+	s.poolTx.SetText(strings.Join(s.poolLines(), "\n"))
+	poolPanel := newPanel(pal, container.NewVBox(
+		sectionTitle(pal, tr("scanner.pool")),
+		boundedBox(s.poolTx, fyne.NewSize(560, 90)),
+		helpLine(pal, tr("scanner.pool_help")),
+		container.NewHBox(
+			widget.NewButtonWithIcon(tr("scanner.pool_save"), theme.DocumentSaveIcon(), s.savePool),
+			widget.NewButtonWithIcon(tr("scanner.pool_use"), theme.ListIcon(), s.poolToList),
+			widget.NewButtonWithIcon(tr("scanner.pool_best"), theme.ContentAddIcon(), s.bestToPool),
+		),
+	))
+
 	results := newPanel(pal, container.NewVBox(
 		sectionTitle(pal, tr("scanner.results")),
 		boundedBox(s.table, fyne.NewSize(560, 240)),
 	))
 
 	s.root = container.NewBorder(header, container.NewPadded(s.progress), nil, nil,
-		container.NewVScroll(container.NewPadded(container.NewVBox(options, results))))
+		container.NewVScroll(container.NewPadded(container.NewVBox(options, poolPanel, results))))
 	return s
 }
 
@@ -370,6 +389,70 @@ func (s *scannerPage) snapshot() []scanner.Result {
 }
 
 // applyBest writes the strongest resolvers back into the selected profile.
+// poolLines returns the stored pool, falling back to the built-in list the first
+// time so the box is never empty for no reason.
+func (s *scannerPage) poolLines() []string {
+	if st := s.app.store.Settings(); len(st.ResolverPool) > 0 {
+		return st.ResolverPool
+	}
+	return scanner.BuiltIn()
+}
+
+// savePool writes the pool box back to the settings. Blank and commented lines are
+// dropped, and duplicates are removed, so the list stays usable as a scan target.
+func (s *scannerPage) savePool() {
+	lines := scanner.ParseList(s.poolTx.Text)
+	if len(lines) == 0 {
+		s.app.errorDialog(fmt.Errorf("the pool is empty"))
+		return
+	}
+	st := s.app.store.Settings()
+	st.ResolverPool = lines
+	s.app.store.SetSettings(st)
+	s.poolTx.SetText(strings.Join(lines, "\n"))
+	s.app.bus.Logf(logx.LevelInfo, "scanner", "resolver pool saved with %d entries", len(lines))
+	s.app.infoDialog(tr("scanner.pool_save"), fmt.Sprintf("%d resolvers in the pool.", len(lines)))
+}
+
+// poolToList copies the pool into the scan list, which is what a rescan after
+// editing the pool needs.
+func (s *scannerPage) poolToList() {
+	lines := scanner.ParseList(s.poolTx.Text)
+	if len(lines) == 0 {
+		s.app.errorDialog(fmt.Errorf("the pool is empty"))
+		return
+	}
+	s.resolverTx.SetText(strings.Join(lines, "\n"))
+	s.app.bus.Logf(logx.LevelInfo, "scanner", "loaded %d resolvers from the pool", len(lines))
+}
+
+// bestToPool keeps the winners of a scan: the pool is where good resolvers
+// accumulate, and profiles pull from it rather than each storing a copy.
+func (s *scannerPage) bestToPool() {
+	rows := s.snapshot()
+	if len(rows) == 0 {
+		s.app.errorDialog(fmt.Errorf("nothing to add yet — run a scan first"))
+		return
+	}
+	var best []string
+	for _, r := range rows {
+		if r.Score < 5 {
+			continue
+		}
+		best = append(best, r.Resolver)
+	}
+	if len(best) == 0 {
+		s.app.errorDialog(fmt.Errorf("no resolver scored 5/6 or better"))
+		return
+	}
+	merged := scanner.ParseList(strings.Join(append(s.poolLines(), best...), "\n"))
+	st := s.app.store.Settings()
+	st.ResolverPool = merged
+	s.app.store.SetSettings(st)
+	s.poolTx.SetText(strings.Join(merged, "\n"))
+	s.app.bus.Logf(logx.LevelInfo, "scanner", "pool now holds %d resolvers", len(merged))
+}
+
 func (s *scannerPage) applyBest() {
 	rows := s.snapshot()
 	if len(rows) == 0 {
@@ -388,9 +471,13 @@ func (s *scannerPage) applyBest() {
 		if r.Score < 5 {
 			continue
 		}
-		host, _, _ := strings.Cut(r.Resolver, ":")
-		rs = append(rs, model.Resolver{Host: host, Port: 53})
-		n++
+		// Parse rather than splitting on ":" — an IPv6 resolver is full of colons
+		// and the naive cut turned "2001:4860::8888" into host "2001".
+		for _, one := range model.ParseResolvers(r.Resolver) {
+			rs = append(rs, one)
+			n++
+			break
+		}
 		if n >= 8 {
 			break
 		}
