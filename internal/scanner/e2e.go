@@ -108,7 +108,9 @@ func normalizeResolver(s string) string {
 		return ""
 	}
 	if _, _, err := net.SplitHostPort(s); err != nil {
-		return s + ":53"
+		// JoinHostPort rather than concatenation: for an IPv6 literal the colon is
+		// part of the address, and "2001:4860::8888" + ":53" is not a valid target.
+		return net.JoinHostPort(s, "53")
 	}
 	return s
 }

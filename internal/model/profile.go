@@ -7,6 +7,7 @@ package model
 
 import (
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 )
@@ -123,7 +124,10 @@ func (r Resolver) String() string {
 	if port == 0 {
 		port = 53
 	}
-	return r.Host + ":" + strconv.Itoa(port)
+	// JoinHostPort brackets an IPv6 literal. Plain concatenation produced
+	// "2001:4860:4860::8888:53", which every dialer and SplitHostPort reader
+	// resolves to the wrong address.
+	return net.JoinHostPort(r.Host, strconv.Itoa(port))
 }
 
 // Addr returns host:port with the default DNS port filled in.
@@ -139,7 +143,13 @@ func (r Resolver) Wire() string {
 	if r.Authoritative {
 		auth = "1"
 	}
-	return fmt.Sprintf("%s:%d:%s", r.Host, port, auth)
+	host := r.Host
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		// An IPv6 host is full of the colons that separate the fields, so it has
+		// to be bracketed or "2001:4860::8888:53:1" cannot be split again.
+		host = "[" + host + "]"
+	}
+	return fmt.Sprintf("%s:%d:%s", host, port, auth)
 }
 
 // ParseResolvers reads the "host:port:auth,host:port:auth" form. The port and
@@ -154,15 +164,15 @@ func ParseResolvers(s string) []Resolver {
 		if part == "" {
 			continue
 		}
-		fields := strings.Split(part, ":")
-		r := Resolver{Host: strings.TrimSpace(fields[0])}
-		if len(fields) > 1 {
-			if p, err := strconv.Atoi(strings.TrimSpace(fields[1])); err == nil {
+		host, rest := splitResolverHost(part)
+		r := Resolver{Host: strings.TrimSpace(host)}
+		if len(rest) > 0 {
+			if p, err := strconv.Atoi(strings.TrimSpace(rest[0])); err == nil {
 				r.Port = p
 			}
 		}
-		if len(fields) > 2 {
-			r.Authoritative = strings.TrimSpace(fields[2]) == "1"
+		if len(rest) > 1 {
+			r.Authoritative = strings.TrimSpace(rest[1]) == "1"
 		}
 		if r.Host == "" {
 			continue
@@ -173,6 +183,47 @@ func ParseResolvers(s string) []Resolver {
 		out = append(out, r)
 	}
 	return out
+}
+
+// splitResolverHost splits one resolver entry into its host and the trailing
+// port and authoritative-flag fields.
+//
+// Reading this left to right is ambiguous, because an IPv6 address is itself
+// colon separated and a compressed one ("2001:4860:4860::8888:53") is even a
+// valid address if you stop in the wrong place. So the optional fields are
+// peeled from the right and what remains must parse as an IP address; our own
+// Wire form additionally brackets the host, which needs no guessing at all.
+func splitResolverHost(part string) (host string, rest []string) {
+	if strings.HasPrefix(part, "[") {
+		if i := strings.Index(part, "]"); i > 0 {
+			tail := strings.TrimPrefix(part[i+1:], ":")
+			if tail == "" {
+				return part[1:i], nil
+			}
+			return part[1:i], strings.Split(tail, ":")
+		}
+	}
+	if net.ParseIP(part) != nil {
+		return part, nil
+	}
+	fields := strings.Split(part, ":")
+	if len(fields) < 2 {
+		return part, nil
+	}
+	last := strings.TrimSpace(fields[len(fields)-1])
+	if (last == "0" || last == "1") && len(fields) >= 3 {
+		rest = append(rest, last)
+		fields = fields[:len(fields)-1]
+	}
+	if len(fields) >= 2 {
+		candidate := strings.TrimSpace(strings.Join(fields[:len(fields)-1], ":"))
+		if net.ParseIP(candidate) != nil {
+			if _, err := strconv.Atoi(strings.TrimSpace(fields[len(fields)-1])); err == nil {
+				return candidate, append([]string{fields[len(fields)-1]}, rest...)
+			}
+		}
+	}
+	return strings.TrimSpace(fields[0]), append(fields[1:], rest...)
 }
 
 // RenderResolvers is the inverse of ParseResolvers.

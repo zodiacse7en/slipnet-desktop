@@ -75,14 +75,44 @@ func (r *panelRenderer) Destroy()                     {}
 // line up across a panel regardless of how long their captions are.
 const fieldLabelWidth float32 = 190
 
+// labelColumn gives its object a fixed width and reports exactly that width as
+// its minimum, whatever the text inside it needs. Every form row shares it, so
+// the input column starts at the same x on every row and a long or translated
+// caption cannot shove the fields sideways.
+type labelColumn struct{ width float32 }
+
+func (c labelColumn) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for _, o := range objects {
+		o.Move(fyne.NewPos(0, 0))
+		o.Resize(fyne.NewSize(c.width, size.Height))
+	}
+}
+
+func (c labelColumn) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	h := float32(0)
+	for _, o := range objects {
+		if m := o.MinSize(); m.Height > h {
+			h = m.Height
+		}
+	}
+	if h < 20 {
+		h = 20
+	}
+	return fyne.NewSize(c.width, h)
+}
+
 // fieldRow puts a caption beside an input. The control goes in the *centre* slot of
 // the border: Fyne only gives a leading or trailing object its MinSize, so a
 // control placed there is squeezed to a couple of characters wide and its caret
 // ends up outside the card. The centre slot gets every pixel that is left.
 func fieldRow(pal Palette, caption string, w fyne.CanvasObject) *fyne.Container {
-	l := canvas.NewText(caption, pal.TextMuted)
-	l.TextSize = 13
-	col := container.NewGridWrap(fyne.NewSize(fieldLabelWidth, 24), l)
+	l := widget.NewLabel(caption)
+	l.Importance = widget.LowImportance
+	// The theme maps ColorNameDisabled to pal.TextMuted, which is the caption
+	// colour every other panel uses; a label rather than canvas.Text because a
+	// label truncates instead of overflowing into the input.
+	l.Truncation = fyne.TextTruncateEllipsis
+	col := container.New(labelColumn{width: fieldLabelWidth}, l)
 	return container.NewBorder(nil, nil, col, nil, container.NewPadded(w))
 }
 
@@ -353,8 +383,12 @@ func stateColor(pal Palette, st engine.State) color.NRGBA {
 	switch st {
 	case engine.StateConnected:
 		return pal.Connected
-	case engine.StateConnecting, engine.StateReconnecting:
+	case engine.StateConnecting:
 		return pal.Connecting
+	case engine.StateReconnecting:
+		// Deliberately not the connecting colour: the tunnel was up and fell
+		// over, and that distinction is the whole point of the status dot.
+		return pal.Warning
 	case engine.StateError:
 		return pal.Disconnected
 	default:

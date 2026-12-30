@@ -148,15 +148,18 @@ func BuildQuery(name string, qtype uint16, ednsUDPSize int) []byte {
 	buf = append(buf, tail[:]...)
 
 	if ednsUDPSize > 0 {
+		// OPT as defined by RFC 6891: a one-octet root name, then TYPE, CLASS as
+		// the requested UDP payload size, a four-octet TTL holding the extended
+		// rcode, the version and the flags, then a zero RDLENGTH — eleven octets
+		// in all. An earlier revision emitted the root name twice, which shifted
+		// TYPE to 0 and made the record unreadable, so EDNS0 never applied.
 		buf = append(buf, 0) // root name
-		opt := make([]byte, 11)
-		opt[0] = 0
-		binary.BigEndian.PutUint16(opt[1:3], EdnsOpt)
-		binary.BigEndian.PutUint16(opt[3:5], uint16(ednsUDPSize))
-		binary.BigEndian.PutUint16(opt[5:7], 0) // extended rcode / version
-		binary.BigEndian.PutUint16(opt[7:9], 0) // flags
-		opt[9] = 0
-		opt[10] = 0 // rdlength
+		opt := make([]byte, 10)
+		binary.BigEndian.PutUint16(opt[0:2], EdnsOpt)
+		binary.BigEndian.PutUint16(opt[2:4], uint16(ednsUDPSize))
+		binary.BigEndian.PutUint16(opt[4:6], 0) // extended rcode and version
+		binary.BigEndian.PutUint16(opt[6:8], 0) // flags
+		binary.BigEndian.PutUint16(opt[8:10], 0) // rdlength
 		buf = append(buf, opt...)
 	}
 	return buf

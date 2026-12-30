@@ -90,7 +90,9 @@ func NewPalette(mode ThemeID, accent string) Palette {
 		p.TextMuted = rgba(0x5F, 0x5B, 0x66)
 		p.Input = rgba(0xF3, 0xED, 0xF7)
 	case ThemeAMOLED:
-		p.Background = color.NRGBA{}
+		// Opaque black. A zero-valued NRGBA is transparent rather than black, so
+		// the amoled theme rendered a see-through window.
+		p.Background = rgba(0x00, 0x00, 0x00)
 		p.Surface = rgba(0x0A, 0x0A, 0x0A)
 		p.SurfaceRaised = rgba(0x1A, 0x1A, 0x1A)
 		p.Border = rgba(0x2A, 0x2A, 0x2A)

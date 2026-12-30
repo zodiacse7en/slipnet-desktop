@@ -114,7 +114,7 @@ scored out of 6:
 | reachable | answers the A query at all |
 | txt | TXT queries are not filtered |
 | edns | honours EDNS(0) with a 1232-byte payload |
-| no-hijack | returns a real NXDOMAIN for random names (no DNS hijacking) |
+| clean | returns a real NXDOMAIN for random names (no DNS hijacking) — shown as `clean` in the results column, since a failed check is prefixed with `-` |
 | large | does not truncate a large answer |
 | fast | answers under the latency threshold (900 ms by default) |
 

@@ -130,8 +130,12 @@ func TestURIRoundTrip(t *testing.T) {
 			t.Errorf("%s: round-trip gave %v, want %v", c.field, c.got, c.want)
 		}
 	}
-	if q.Pinned != p.Pinned {
-		t.Errorf("Pinned: got %v, want %v", q.Pinned, p.Pinned)
+	// Pinned is deliberately not part of the URI. The positional v30 layout is
+	// mirrored field-for-field from the Android ConfigExporter, and pinning is
+	// local list state, so inventing a trailing field would produce a config the
+	// phone cannot read. An import therefore always starts unpinned.
+	if q.Pinned {
+		t.Error("Pinned: a config link must not carry local list state")
 	}
 }
 

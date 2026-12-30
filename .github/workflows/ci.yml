@@ -141,6 +141,11 @@ jobs:
             echo "### go test -race -v (exit $(cat test.status 2>/dev/null || echo '?'))"
             grep -E '^(ok|FAIL|--- FAIL|--- PASS)' test.log 2>/dev/null | tail -80 \
               || echo "(no test log)"
+            # The assertion messages are indented lines, so the summary above never
+            # shows *why* a test failed. These are what make a report actionable.
+            echo "--- assertion messages ---"
+            grep -E '^    [a-z0-9_]+_test[.]go:[0-9]+:' test.log 2>/dev/null | head -60 \
+              || echo "(none)"
             echo "tests passed: $(grep -c -- '--- PASS' test.log 2>/dev/null)"
             echo "tests failed: $(grep -c -- '--- FAIL' test.log 2>/dev/null)"
             echo "--- first failure, with context ---"

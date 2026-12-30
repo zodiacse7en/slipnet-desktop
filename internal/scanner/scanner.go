@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"context"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -41,7 +42,11 @@ func (c Checks) Passed() int {
 	return n
 }
 
-// Tags renders the check matrix as "REACH TXT EDNS -HIJACK BIG FAST".
+// Tags renders the check matrix as "reach txt edns clean large fast" with a "-"
+// prefix on the ones that failed, e.g. "-reach edns clean".
+//
+// The names deliberately contain no hyphen: the marker would otherwise be
+// ambiguous, since "-no-hijack" reads as a failed "-no".
 func (c Checks) Tags() string {
 	names := []struct {
 		ok   bool
@@ -50,7 +55,7 @@ func (c Checks) Tags() string {
 		{c.Reachable, "reach"},
 		{c.TXT, "txt"},
 		{c.EDNS, "edns"},
-		{c.NoHijack, "no-hijack"},
+		{c.NoHijack, "clean"},
 		{c.LargeReply, "large"},
 		{c.Fast, "fast"},
 	}
@@ -148,14 +153,16 @@ func (s *Scanner) Cancelled() bool { return s.done.Load() }
 
 // serverFor builds the transport for one resolver.
 func (s *Scanner) serverFor(resolver string) *dnsx.Server {
+	// The default port is added only when the entry carries none. Testing that
+	// with net.SplitHostPort rather than "contains a colon" is what lets a bare
+	// IPv6 resolver get a port at all: it is full of colons already.
 	addr := resolver
-	if !strings.Contains(addr, ":") {
-		switch s.opts.Transport {
-		case "dot", "tls":
-			addr += ":853"
-		default:
-			addr += ":53"
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		def := "53"
+		if s.opts.Transport == "dot" || s.opts.Transport == "tls" {
+			def = "853"
 		}
+		addr = net.JoinHostPort(addr, def)
 	}
 	return &dnsx.Server{
 		Addr:      addr,
@@ -323,12 +330,19 @@ func Sort(rs []Result) {
 
 // BuiltIn returns the embedded resolver list.
 func BuiltIn() []string {
+	seen := make(map[string]bool)
 	var out []string
 	for _, line := range strings.Split(string(builtInList), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		// The list is hand-maintained, so the same resolver can end up under two
+		// headings; scanning it twice only wastes the worker's time.
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
 		out = append(out, line)
 	}
 	return out
@@ -339,25 +353,24 @@ func BuiltIn() []string {
 func ParseList(text string) []string {
 	seen := map[string]bool{}
 	var out []string
-	fields := strings.FieldsFunc(text, func(r rune) bool {
-		return r == '\n' || r == '\r' || r == ',' || r == ' ' || r == '\t' || r == ';'
-	})
-	for _, f := range fields {
-		f = strings.TrimSpace(f)
-		if f == "" || strings.HasPrefix(f, "#") {
-			continue
+	// Line-oriented: everything from a "#" to the end of the line is a comment, so
+	// the words of a comment cannot be mistaken for resolvers the way splitting the
+	// whole document on whitespace would do.
+	for _, line := range strings.Split(text, "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
 		}
-		if i := strings.IndexByte(f, '#'); i >= 0 {
-			f = strings.TrimSpace(f[:i])
-			if f == "" {
+		fields := strings.FieldsFunc(line, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == ';'
+		})
+		for _, f := range fields {
+			f = strings.TrimSpace(f)
+			if f == "" || seen[f] {
 				continue
 			}
+			seen[f] = true
+			out = append(out, f)
 		}
-		if seen[f] {
-			continue
-		}
-		seen[f] = true
-		out = append(out, f)
 	}
 	return out
 }

@@ -50,7 +50,7 @@ func TestChecksTagsAndScore(t *testing.T) {
 		t.Errorf("Passed = %d, want 6", all.Passed())
 	}
 	tags := all.Tags()
-	for _, want := range []string{"reach", "txt", "edns", "no-hijack", "large", "fast"} {
+	for _, want := range []string{"reach", "txt", "edns", "clean", "large", "fast"} {
 		if !strings.Contains(tags, want) {
 			t.Errorf("Tags() = %q, missing %q", tags, want)
 		}
