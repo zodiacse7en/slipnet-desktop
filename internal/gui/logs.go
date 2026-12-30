@@ -23,7 +23,7 @@ type logsPage struct {
 	app *App
 	pal Palette
 
-	root  *fyne.Container
+	root  fyne.CanvasObject
 	table *widget.Table
 
 	mu      sync.Mutex
@@ -117,7 +117,7 @@ func newLogsPage(a *App) *logsPage {
 	return l
 }
 
-func (l *logsPage) container() *fyne.Container { return l.root }
+func (l *logsPage) container() fyne.CanvasObject { return l.root }
 
 // reload copies the retained history from the bus.
 func (l *logsPage) reload() {

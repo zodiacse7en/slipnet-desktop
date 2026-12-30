@@ -25,7 +25,7 @@ type settingsPage struct {
 	app *App
 	pal Palette
 
-	root *fyne.Container
+	root fyne.CanvasObject
 }
 
 func newSettingsPage(a *App) *settingsPage {
@@ -190,7 +190,7 @@ func newSettingsPage(a *App) *settingsPage {
 	return s
 }
 
-func (s *settingsPage) container() *fyne.Container { return s.root }
+func (s *settingsPage) container() fyne.CanvasObject { return s.root }
 
 // row puts a label beside a control with a stable label column.
 func row(pal Palette, label string, w fyne.CanvasObject) *fyne.Container {

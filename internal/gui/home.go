@@ -19,7 +19,7 @@ type homePage struct {
 	app *App
 	pal Palette
 
-	root *fyne.Container
+	root fyne.CanvasObject
 	dot  *canvas.Circle
 	ring *canvas.Circle
 
@@ -50,7 +50,7 @@ type homePage struct {
 }
 
 // container returns the scrollable home screen.
-func (h *homePage) container() *fyne.Container { return h.root }
+func (h *homePage) container() fyne.CanvasObject { return h.root }
 
 // valueRow pairs a value label with a copy button.
 type valueRow struct {

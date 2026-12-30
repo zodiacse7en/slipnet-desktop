@@ -86,7 +86,7 @@ func kvLive(pal Palette, label string) (*fyne.Container, *canvas.Text) {
 	l.TextSize = 12
 	v := canvas.NewText("—", pal.Text)
 	v.TextSize = 14
-	v.Alignment = fyne.TextAlignRight
+	v.Alignment = fyne.TextAlignTrailing
 	return container.NewBorder(nil, nil, l, v), v
 }
 

@@ -4,7 +4,6 @@ package gui
 
 import (
 	"fmt"
-	"image/color"
 	"strings"
 	"sync"
 	"time"
@@ -55,7 +54,7 @@ type App struct {
 	quitting bool
 
 	stack  *fyne.Container
-	pages  map[string]*fyne.Container
+	pages  map[string]fyne.CanvasObject
 	nav    map[string]*widget.Button
 	root   *fyne.Container
 	statusText *canvas.Text
@@ -195,7 +194,7 @@ func (f fixedWidthLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 }
 
 // page constructs a page controller.
-func (a *App) page(id string) *fyne.Container {
+func (a *App) page(id string) fyne.CanvasObject {
 	switch id {
 	case pageHome:
 		a.home = newHomePage(a)

@@ -21,7 +21,7 @@ type profilesPage struct {
 	app *App
 	pal Palette
 
-	root   *fyne.Container
+	root   fyne.CanvasObject
 	list   *fyne.Container
 	empty  *widget.Label
 	status *canvas.Text
@@ -54,7 +54,7 @@ func newProfilesPage(a *App) *profilesPage {
 	return p
 }
 
-func (p *profilesPage) container() *fyne.Container { return p.root }
+func (p *profilesPage) container() fyne.CanvasObject { return p.root }
 
 // reload rebuilds the list from the store.
 func (p *profilesPage) reload() {

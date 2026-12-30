@@ -28,7 +28,7 @@ type scannerPage struct {
 	app *App
 	pal Palette
 
-	root *fyne.Container
+	root fyne.CanvasObject
 
 	profileSel *widget.Select
 	domain     *widget.Entry
@@ -64,7 +64,7 @@ func newScannerPage(a *App) *scannerPage {
 		names = append(names, p.Name)
 	}
 	s.profileSel = widget.NewSelect(names, func(name string) {
-		if p := a.store.ProfileByName(name); p != nil {
+		if p, err := a.store.ProfileByName(name); err == nil && p != nil {
 			s.domain.SetText(p.Domain)
 			s.transport.SetSelected(strings.ToUpper(p.DNSTransport))
 			s.dohURL.SetText(p.DoHURL)
@@ -195,7 +195,7 @@ func label(pal Palette, text string) fyne.CanvasObject {
 	return container.NewGridWrap(fyne.NewSize(120, 24), l)
 }
 
-func (s *scannerPage) container() *fyne.Container { return s.root }
+func (s *scannerPage) container() fyne.CanvasObject { return s.root }
 
 // setProfile preselects a profile when jumping in from the profile list.
 func (s *scannerPage) setProfile(id string) {
@@ -300,7 +300,7 @@ func (s *scannerPage) start() {
 		if !s.e2eCheck.Checked {
 			return
 		}
-		prof := s.app.store.ProfileByName(s.profileSel.Selected)
+		prof, _ := s.app.store.ProfileByName(s.profileSel.Selected)
 		if prof == nil {
 			prof = model.NewProfile(model.TunnelDNSTT)
 			prof.Domain = domain
@@ -370,8 +370,8 @@ func (s *scannerPage) applyBest() {
 		return
 	}
 	name := s.profileSel.Selected
-	p := s.app.store.ProfileByName(name)
-	if p == nil {
+	p, err := s.app.store.ProfileByName(name)
+	if err != nil || p == nil {
 		s.app.errorDialog(fmt.Errorf("choose the profile to update"))
 		return
 	}
