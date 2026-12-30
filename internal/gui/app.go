@@ -89,6 +89,7 @@ func New(store *model.Store, e *engine.Engine, bus *logx.Bus) *App {
 	a.fyneApp = app.NewWithID("app.slipnet.desktop")
 	a.fyneApp.Settings().SetTheme(newTheme(a.fyneApp, ThemeID(a.themeID), a.accent))
 	a.win = a.fyneApp.NewWindow(fmt.Sprintf("%s %s — %s", tr("app.title"), tr("app.subtitle"), Version))
+	a.win.SetIcon(iconResource())
 
 	w, h := s.WindowSize[0], s.WindowSize[1]
 	if w < 900 || h < 600 {
@@ -389,6 +390,7 @@ func (a *App) installTray() {
 	if !ok {
 		return
 	}
+	da.SetSystemTrayIcon(iconResource())
 	m := fyne.NewMenu(tr("app.title"),
 		fyne.NewMenuItem(tr("home.connect"), func() { a.connectActive() }),
 		fyne.NewMenuItem(tr("home.disconnect"), func() { a.disconnect() }),

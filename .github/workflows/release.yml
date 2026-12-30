@@ -3,6 +3,10 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  schedule:
+    # Cross-compilation breaks silently (native deps, toolchains), so prove the
+    # matrix builds once a week even when nothing is tagged.
+    - cron: "17 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -100,6 +104,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          draft: true
           generate_release_notes: true
           body: |
             SlipNet Desktop — a native Go/Fyne client for the SlipNet DNS tunnels.
