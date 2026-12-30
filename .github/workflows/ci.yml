@@ -300,3 +300,49 @@ jobs:
         run: |
           grep -q "^linux exit=0" cross.log
           grep -q "^windows exit=0" cross.log
+
+  macos-build:
+    name: macOS build
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Fyne's darwin backend goes through Cocoa, so cgo is required and the
+      # build has to happen on macOS: it cannot be cross-compiled from Linux the
+      # way the Windows target is. The runner's Xcode tools are all it needs.
+      - name: Build for macOS
+        run: |
+          set +e
+          set -o pipefail
+          mkdir -p dist
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+            go build -trimpath -ldflags "-s -w" \
+            -o dist/slipnet-desktop-macos-arm64 ./cmd/slipnet-desktop 2>&1 | tee macos.log
+          st=${PIPESTATUS[0]}
+          set -e
+          echo "macos exit=${st}" >> macos.log
+          echo "macos exit=${st}"
+          ls -l dist >> macos.log
+          # the binary has to be a real Mach-O for arm64, not an empty file
+          if [ "$st" -eq 0 ]; then
+            file dist/slipnet-desktop-macos-arm64 >> macos.log
+          fi
+          cat macos.log
+      - name: Report on the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            printf '## macOS build report\n\n```text\n'
+            tail -c 20000 macos.log
+            printf '\n```'
+          } > report.md
+          jq -n --arg body "$(cat report.md)" '{body: $body}' > payload.json
+          gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input payload.json >/dev/null || echo "::warning::could not post the report"
+      - name: Enforce
+        run: |
+          grep -q "^macos exit=0" macos.log
+          test -s dist/slipnet-desktop-macos-arm64
