@@ -91,7 +91,7 @@ func TestTypeMapping(t *testing.T) {
 func TestNameIsSubdomainOfTunnel(t *testing.T) {
 	// Name() prepends a random label; the tunnel relies on that staying inside
 	// the authoritative zone, so the suffix must be the profile domain.
-	for _, domain := range []string{"t.example.org", "example.com", "x.") {
+	for _, domain := range []string{"t.example.org", "example.com", "x."} {
 		got := Name(domain)
 		want := strings.Trim(domain, ".")
 		if !strings.HasSuffix(got, "."+want) {
