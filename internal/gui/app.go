@@ -54,12 +54,12 @@ type App struct {
 	current  string
 	quitting bool
 
-	stack  *container.Stack
+	stack  *fyne.Container
 	pages  map[string]*fyne.Container
 	nav    map[string]*widget.Button
 	root   *fyne.Container
 	statusText *canvas.Text
-	statusDot  *canvas.Rectangle
+	statusDot  *canvas.Circle
 
 	home     *homePage
 	profiles *profilesPage
@@ -139,7 +139,7 @@ func (a *App) build() {
 	}
 	for _, item := range items {
 		btn := widget.NewButtonWithIcon("  "+item.text, item.icon, nil)
-		btn.Alignment = fyne.TextAlignLeading
+		btn.Alignment = widget.ButtonAlignLeading
 		id := item.id
 		btn.OnTapped = func() { a.showPage(id) }
 		a.nav[id] = btn
@@ -156,7 +156,7 @@ func (a *App) build() {
 	sidebarBody := container.NewBorder(nil, container.NewVBox(
 		widget.NewSeparator(),
 		container.NewPadded(statusRow),
-	), nil, nil, container.NewVBox(navBox))
+	), nil, nil, container.NewVBox(brand, container.NewPadded(navBox)))
 
 	side := container.NewPadded(sidebarBody)
 	// The sidebar keeps a constant width while the page stack takes the rest.
@@ -443,7 +443,7 @@ func (a *App) forceQuit() {
 func (a *App) Quit() {
 	a.quitOnce.Do(func() {
 		s := a.store.Settings()
-		w := a.win.Size()
+		w := a.win.Canvas().Size()
 		if w.Width > 0 {
 			s.WindowSize = [2]int{int(w.Width), int(w.Height)}
 		}
@@ -556,7 +556,7 @@ func profileLabel(p *model.Profile) string {
 
 // clipboardCopy writes text to the system clipboard.
 func (a *App) clipboardCopy(text string) {
-	cl := a.win.Canvas().Clipboard()
+	cl := a.fyneApp.Clipboard()
 	if cl == nil {
 		a.infoDialog(tr("common.copy"), text)
 		return

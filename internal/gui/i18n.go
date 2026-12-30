@@ -66,7 +66,6 @@ var translations = map[string]map[string]string{
 		"common.copy":      "کپی",
 		"common.cancel":    "انصراف",
 		"common.close":     "بستن",
-		"nav.profiles":     "پروفایل‌ها",
 		"editor.title_new": "پروفایل جدید",
 		"editor.title_edit": "ویرایش پروفایل",
 		"editor.section_basic": "اطلاعات پایه",

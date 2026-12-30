@@ -49,6 +49,9 @@ type homePage struct {
 	lastErr  *widget.Label
 }
 
+// container returns the scrollable home screen.
+func (h *homePage) container() *fyne.Container { return h.root }
+
 // valueRow pairs a value label with a copy button.
 type valueRow struct {
 	text *canvas.Text
@@ -119,11 +122,11 @@ func newHomePage(a *App) *homePage {
 	h.upTile = newStatTile(pal, tr("home.upload"))
 	h.downTile = newStatTile(pal, tr("home.download"))
 	h.rateUpTile = newStatTile(pal, tr("home.speed_up"))
-	h.rateDownTile = newStatTile(pal, tr("home.speed_down"))
+	h.rateDown = newStatTile(pal, tr("home.speed_down"))
 	h.connTile = newStatTile(pal, tr("home.connections"))
 	h.failTile = newStatTile(pal, tr("home.failures"))
 	tiles := container.NewGridWrap(fyne.NewSize(176, 88),
-		h.upTile, h.downTile, h.rateUpTile, h.rateDownTile, h.connTile, h.failTile)
+		h.upTile, h.downTile, h.rateUpTile, h.rateDown, h.connTile, h.failTile)
 
 	h.graph = newSparkline(pal)
 	graphPanel := newPanel(pal, container.NewVBox(
@@ -240,7 +243,7 @@ func (h *homePage) update(s engine.Status) {
 	h.upTile.set(formatBytes(s.Up))
 	h.downTile.set(formatBytes(s.Down))
 	h.rateUpTile.set(formatRate(s.UpRate))
-	h.rateDownTile.set(formatRate(s.DownRate))
+	h.rateDown.set(formatRate(s.DownRate))
 	h.connTile.set(fmtInt(s.Active) + " / " + fmtInt(s.Total))
 	h.failTile.set(fmtInt(s.Failures))
 
