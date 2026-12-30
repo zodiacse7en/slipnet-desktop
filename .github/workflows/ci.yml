@@ -41,13 +41,19 @@ jobs:
           go mod verify | tail -2
       - name: Vet
         run: go vet ./... 2>&1 | tee vet.log
+      # The exit code used to be swallowed: `go test ... | tail -25` reports tail's
+      # status, so a failing suite still showed a green step. pipefail fixes the
+      # measurement, and the status is recorded instead of aborting the job, so the
+      # GUI evidence and the failure report are still produced in the same run.
       - name: Test
         run: |
           set -o pipefail
           go test -race -timeout 600s -v ./... 2>&1 | tee test.log | tail -8
-          echo "packages ok: $(grep -c '^ok\|no test files' test.log)"
+          echo "${PIPESTATUS[0]}" > test.status
           echo "tests passed: $(grep -c -- '--- PASS' test.log)"
           echo "tests failed: $(grep -c -- '--- FAIL' test.log)"
+          echo "failing packages:"
+          grep -E '^(FAIL|--- FAIL)' test.log | head -20
       - name: Build
         run: go build -o bin/slipnet-desktop ./cmd/slipnet-desktop 2>&1 | tee build.log
       - name: Smoke test the binary
@@ -56,6 +62,7 @@ jobs:
       # virtual display: this catches driver, theme and layout failures that a
       # plain `go build` never sees.
       - name: GUI smoke test
+        if: always()
         run: |
           set +e
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
@@ -108,6 +115,7 @@ jobs:
           } > report.txt
           sed -n '1,40p' report.txt
       - name: Report on the commit
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -117,11 +125,15 @@ jobs:
             echo "### go vet"
             tail -c 3000 vet.log 2>/dev/null || echo "(vet produced no output)"
             echo
-            echo "### go test -race -v"
-            grep -E '^(ok|FAIL|--- FAIL|--- PASS|PASS)' test.log 2>/dev/null | tail -60 \
+            echo "### go test -race -v (exit $(cat test.status 2>/dev/null || echo '?'))"
+            grep -E '^(ok|FAIL|--- FAIL|--- PASS)' test.log 2>/dev/null | tail -80 \
               || echo "(no test log)"
             echo "tests passed: $(grep -c -- '--- PASS' test.log 2>/dev/null)"
             echo "tests failed: $(grep -c -- '--- FAIL' test.log 2>/dev/null)"
+            echo "--- first failure, with context ---"
+            grep -A 25 -- '--- FAIL' test.log 2>/dev/null | head -60 || echo "(none)"
+            echo "--- data races ---"
+            grep -A 30 -- 'DATA RACE' test.log 2>/dev/null | head -60 || echo "(none)"
             echo
             echo "### build and version"
             cat build.log version.log 2>/dev/null
@@ -159,8 +171,14 @@ jobs:
           name: gui-screenshot
           path: /tmp/gui.png
           if-no-files-found: ignore
-      - name: Enforce the GUI smoke test
+      - name: Enforce the results
+        if: always()
         run: |
+          t=$(cat test.status 2>/dev/null || echo 1)
+          if [ "$t" != "0" ]; then
+            echo "::error::go test -race failed with exit $t — see the Build report comment"
+            exit 1
+          fi
           if ! grep -q "^GUI process: alive" report.txt; then
             echo "::error::the GUI did not stay up — see gui.log in the report comment"
             exit 1
