@@ -161,12 +161,26 @@ jobs:
           path: dist
       - uses: softprops/action-gh-release@v2
         with:
+          # Re-tagging a released version must work: this release was already
+          # published, so asking for a draft makes GitHub reject the update after
+          # the assets have uploaded - a red step on a good build. overwrite_files
+          # keeps a re-release from leaving stale duplicates behind, and
+          # fail_on_unmatched_files turns a missing artifact into an error instead
+          # of a quietly shorter asset list.
           files: dist/*
-          draft: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             SlipNet Desktop — a native Go/Fyne client for the SlipNet DNS tunnels.
 
-            Linux and macOS archives contain a single executable; the Windows build is
-            a GUI executable (no console window). See the README for the tunnel types
-            that are supported and for the system packages required to run the build.
+            Linux archives contain a single executable; the Windows build is a GUI
+            executable (no console window). macOS is not published yet: the Fyne
+            backend needs a cgo toolchain for darwin, which the Linux runners here
+            cannot produce.
+
+            See the README for the tunnel types that are supported and for the system
+            packages required to run the build.
