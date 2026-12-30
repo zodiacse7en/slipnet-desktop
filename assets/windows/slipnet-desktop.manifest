@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1"
-          xmlns:asmv3="urn:schemas-microsoft-com:asm.v3"
-          manifestVersion="1.0">
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="io.slipnet.desktop" version="1.0.0.0" processorArchitecture="*" />
 
   <!-- The client listens on localhost only and never writes outside its config
-       directory, so it must not trigger a UAC prompt. The path here is fixed by
-       the schema: trustInfo/security/requestedPrivileges/requestedExecutionLevel.
-       An extra wrapper element makes the manifest invalid, and Windows then
-       refuses to start the program at all with "side-by-side configuration is
-       incorrect" — which is far worse than not having a manifest. -->
+       directory, so it must not trigger a UAC prompt.
+
+       The path is fixed by the schema: trustInfo/security/requestedPrivileges/
+       requestedExecutionLevel, with trustInfo in asm.v2 and requestedPrivileges in
+       asm.v3. An extra wrapper element makes the whole manifest invalid to the
+       loader, and Windows then refuses to create the process at all with
+       "side-by-side configuration is incorrect" - much worse than no manifest.
+       That is exactly what a trustInfo/security/accessControl block did in v0.1.0. -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -18,19 +19,15 @@
     </security>
   </trustInfo>
 
-  <!-- Without per-monitor awareness Windows bitmap-scales the window on a HiDPI
-       panel, so Fyne renders blurred and cannot read the real scale factor. The
-       SMI namespaces are versioned: dpiAware is the Windows Vista-era setting and
-       dpiAwareness the Windows 10 1607+ one that overrides it. -->
-  <asmv3:application>
-    <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">
-      <dpiAware>true</dpiAware>
-    </asmv3:windowsSettings>
-    <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">
-      <dpiAwareness>PerMonitorV2, system</dpiAwareness>
-    </asmv3:windowsSettings>
-  </asmv3:application>
-
+  <!-- No dpiAware or dpiAwareness block on purpose. GLFW calls
+       SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) itself on Windows 10
+       1703 or newer, SetProcessDpiAwareness(PER_MONITOR) on 8.1+, and
+       SetProcessDPIAware() below that, so the DPI behaviour is already correct and
+       version-gated at runtime. Declaring it here would only add manifest surface
+       that has to be exactly right, and the two-sibling windowsSettings form that
+       combines the SMI/2005 and SMI/2016 namespaces is not shown as a single
+       example in the documentation. tools/winres.py checks the file, and the
+       embedded copy, against the documented schema on every build. -->
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- Windows 10 and Windows 11 -->

@@ -18,6 +18,13 @@ import (
 	"github.com/zodiacse7en/slipnet-desktop/internal/model"
 )
 
+// buildFlavor is stamped into the binary at link time. The release workflow
+// builds a second Windows executable with no application manifest embedded and
+// stamps it "no-manifest", so the two archives can be told apart from the
+// command line. It also guarantees the two binaries get different linker
+// actions, so the diagnostic build cannot pick up a cached link of the other.
+var buildFlavor = "release"
+
 func main() {
 	dir := flag.String("config", "", "directory for profiles and settings (default: the platform config dir)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -27,7 +34,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println("slipnet-desktop", gui.Version)
+		fmt.Println("slipnet-desktop", gui.Version, buildFlavor)
 		return
 	}
 
