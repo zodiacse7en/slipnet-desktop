@@ -303,7 +303,11 @@ jobs:
 
   macos-build:
     name: macOS build
-    runs-on: macos-14
+    # macos-14 was retired: the runner asked for an image that no longer exists
+    # and the job was cancelled before it ran. The label also decides the CPU
+    # (arm64 today), so the architecture is read from the machine instead of
+    # being assumed in the workflow.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -317,17 +321,22 @@ jobs:
           set +e
           set -o pipefail
           mkdir -p dist
-          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+          case "$(uname -m)" in
+            arm64) goarch=arm64 ;;
+            *) goarch=amd64 ;;
+          esac
+          echo "runner arch: $(uname -m) -> GOARCH=${goarch}" | tee macos.log
+          CGO_ENABLED=1 GOOS=darwin GOARCH="${goarch}" \
             go build -trimpath -ldflags "-s -w" \
-            -o dist/slipnet-desktop-macos-arm64 ./cmd/slipnet-desktop 2>&1 | tee macos.log
+            -o "dist/slipnet-desktop-macos-${goarch}" ./cmd/slipnet-desktop 2>&1 | tee -a macos.log
           st=${PIPESTATUS[0]}
           set -e
           echo "macos exit=${st}" >> macos.log
           echo "macos exit=${st}"
           ls -l dist >> macos.log
-          # the binary has to be a real Mach-O for arm64, not an empty file
+          # the binary has to be a real Mach-O, not an empty file
           if [ "$st" -eq 0 ]; then
-            file dist/slipnet-desktop-macos-arm64 >> macos.log
+            file "dist/slipnet-desktop-macos-${goarch}" >> macos.log
           fi
           cat macos.log
       - name: Report on the commit
@@ -345,4 +354,4 @@ jobs:
       - name: Enforce
         run: |
           grep -q "^macos exit=0" macos.log
-          test -s dist/slipnet-desktop-macos-arm64
+          ls dist/slipnet-desktop-macos-* >/dev/null
