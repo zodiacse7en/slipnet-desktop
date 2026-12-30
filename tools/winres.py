@@ -97,7 +97,11 @@ def walk_rsrc(data, offset, level, path, out):
         if sub & 0x80000000:
             walk_rsrc(data, sub & 0x7FFFFFFF, level + 1, path + [label], out)
             continue
-        size, rva = struct.unpack_from("<II", data, (sub & 0x7FFFFFFF) + 4)
+        # IMAGE_RESOURCE_DATA_ENTRY is OffsetToData (an RVA) at +0, Size at +4,
+        # CodePage at +8. Reading from +4 yields (Size, CodePage): the size looks
+        # right and the blob comes from CodePage bytes into the section, which
+        # reads as corrupt UTF-8.
+        rva, size = struct.unpack_from("<II", data, sub & 0x7FFFFFFF)
         out.append((path + [label], size, rva))
 
 
@@ -109,7 +113,11 @@ def read_pe_resources(path):
     off = struct.unpack_from("<I", blob, 0x3C)[0]
     if blob[off:off + 4] != b"PE\0\0":
         raise ValueError("missing PE signature")
-    nsec, sizeofopt = struct.unpack_from("<H14xH", blob, off + 4)[:2]
+    # IMAGE_FILE_HEADER starts at off+4: Machine, NumberOfSections, then four
+    # dwords, then SizeOfOptionalHeader. Getting this wrong silently yields a
+    # nonsense section count and no .rsrc is ever found.
+    machine, nsec = struct.unpack_from("<HH", blob, off + 4)
+    sizeofopt = struct.unpack_from("<H", blob, off + 4 + 16)[0]
     sect = off + 24 + sizeofopt
     rsrc = None
     for i in range(nsec):

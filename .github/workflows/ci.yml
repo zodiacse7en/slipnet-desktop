@@ -270,9 +270,9 @@ jobs:
           # against the documented schema, then check what the linker embedded.
           echo "### manifest validation" >> cross.log
           python3 tools/winres.py assets/windows/slipnet-desktop.manifest 2>&1 | tee -a cross.log
-          manifest_rc=$?
+          manifest_rc=${PIPESTATUS[0]}   # $? here would be tee's status
           python3 tools/winres.py /tmp/slipnet.exe 2>&1 | tee -a cross.log
-          exe_rc=$?
+          exe_rc=${PIPESTATUS[0]}
           echo "manifest file rc=${manifest_rc} embedded rc=${exe_rc}" >> cross.log
           if [ "$manifest_rc" -ne 0 ] || [ "$exe_rc" -eq 1 ]; then
             echo "::error::the Windows manifest is invalid; the exe will not start"
