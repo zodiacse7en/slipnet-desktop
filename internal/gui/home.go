@@ -41,8 +41,8 @@ type homePage struct {
 	graph *sparkline
 
 	usageAddr   *canvas.Text
-	usageChrome *widget.Entry
-	usageEnv    *widget.Entry
+	usageChrome *widget.Label
+	usageEnv    *widget.Label
 
 	proxyRow *fyne.Container
 	proxyVal *valueRow
@@ -160,8 +160,8 @@ func newHomePage(a *App) *homePage {
 	// the commands on the main screen instead of in a README.
 	h.usageAddr = canvas.NewText("—", pal.TextMuted)
 	h.usageAddr.TextSize = 11
-	h.usageChrome = readOnlyCommand()
-	h.usageEnv = readOnlyCommand()
+	h.usageChrome = commandLine()
+	h.usageEnv = commandLine()
 	usage := newPanel(pal, container.NewVBox(
 		sectionTitle(pal, tr("home.usage")),
 		container.NewPadded(h.usageAddr),
@@ -321,12 +321,14 @@ func orDash(s string) string {
 	return s
 }
 
-// readOnlyCommand is a command line the user can select and copy but not edit.
-func readOnlyCommand() *widget.Entry {
-	e := widget.NewEntry()
-	e.ReadOnly = true
-	e.TextStyle = fyne.TextStyle{Monospace: true}
-	return e
+// commandLine renders a command the user can select and copy but not edit.
+// widget.Entry has no read-only mode in Fyne v2.6.1, so this uses the selectable
+// label added in that release: monospace, click-drag to select, no caret.
+func commandLine() *widget.Label {
+	l := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true})
+	l.Selectable = true
+	l.Wrapping = fyne.TextWrapBreak
+	return l
 }
 
 // setUsage rewrites the browser and terminal commands for the running address.
@@ -347,6 +349,8 @@ func (h *homePage) setUsage(addr string) {
 	}
 	h.usageAddr.Text = "SOCKS5 " + addr
 	h.usageAddr.Refresh()
-	h.usageChrome.SetText(fmt.Sprintf("chrome.exe --proxy-server=\"socks5h://%s\"", addr))
-	h.usageEnv.SetText(fmt.Sprintf("export ALL_PROXY=socks5h://%s", addr))
+	h.usageChrome.Text = fmt.Sprintf("chrome.exe --proxy-server=\"socks5h://%s\"", addr)
+	h.usageEnv.Text = fmt.Sprintf("export ALL_PROXY=socks5h://%s", addr)
+	h.usageChrome.Refresh()
+	h.usageEnv.Refresh()
 }
