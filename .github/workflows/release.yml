@@ -17,6 +17,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  macos:
+    name: macos
+    # The hosted macOS pool is capacity constrained and the arm64 label waited
+    # fifteen minutes for a runner without getting one. The Intel pool is a
+    # different one. If neither can be had, this job must not hold the Windows
+    # and Linux releases hostage, so it is tolerated and the other artefacts
+    # still publish.
+    runs-on: macos-15-intel
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Fyne's darwin backend goes through Cocoa: cgo is required and the build
+      # has to happen on macOS. The runner's Xcode tools are all it needs.
+      - name: Resolve modules
+        run: go mod tidy
+      - name: Build
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            arm64) goarch=arm64 ;;
+            *) goarch=amd64 ;;
+          esac
+          mkdir -p dist
+          CGO_ENABLED=1 GOOS=darwin GOARCH="${goarch}" \
+            go build -trimpath -ldflags "-s -w" \
+            -o "dist/slipnet-desktop-macos-${goarch}" ./cmd/slipnet-desktop
+          ls -l dist
+          file "dist/slipnet-desktop-macos-${goarch}"
+      - name: Package
+        run: |
+          set -euo pipefail
+          cd dist
+          bin=slipnet-desktop-macos-${GOARCH:-$(uname -m)}
+          case "$(uname -m)" in
+            arm64) goarch=arm64 ;;
+            *) goarch=amd64 ;;
+          esac
+          bin=slipnet-desktop-macos-${goarch}
+          tar -cJf "${bin}.tar.xz" "${bin}"
+          sha256sum "${bin}.tar.xz" > "checksums-macos-${goarch}.txt"
+          cat "checksums-macos-${goarch}.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slipnet-desktop-macos
+          path: |
+            dist/*.tar.xz
+            dist/checksums-*.txt
+
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -190,7 +241,9 @@ jobs:
   release:
     name: Publish
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    # macos is tolerated (continue-on-error), so a macOS runner shortage cannot
+    # stop the Windows and Linux artefacts from being published.
+    needs: [build, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -218,10 +271,9 @@ jobs:
           body: |
             SlipNet Desktop — a native Go/Fyne client for the SlipNet DNS tunnels.
 
-            Linux archives contain a single executable; the Windows build is a GUI
-            executable (no console window). macOS is not published yet: the Fyne
-            backend needs a cgo toolchain for darwin, which the Linux runners here
-            cannot produce.
+            Linux and macOS archives contain a single executable; the Windows build is
+            a GUI executable (no console window). The macOS binary is not an .app
+            bundle: run it from a terminal, or move it into one yourself.
 
             Windows ships two zips. slipnet-desktop-windows-amd64.zip is the one to
             install. slipnet-desktop-windows-amd64-no-manifest.zip is the same code and
