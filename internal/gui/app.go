@@ -78,7 +78,7 @@ func New(store *model.Store, e *engine.Engine, bus *logx.Bus) *App {
 		store:   store,
 		engine:  e,
 		bus:     bus,
-		pages:   map[string]*fyne.Container{},
+		pages:   map[string]fyne.CanvasObject{},
 		nav:     map[string]*widget.Button{},
 		themeID: s.Theme,
 		accent:  s.Accent,
@@ -490,7 +490,7 @@ func (a *App) applyTheme(mode, accent, lang string) {
 	// Rebuild the pages so every translated string and colour is picked up.
 	current := a.current
 	a.mu.Lock()
-	a.pages = map[string]*fyne.Container{}
+	a.pages = map[string]fyne.CanvasObject{}
 	a.nav = map[string]*widget.Button{}
 	a.mu.Unlock()
 	a.stack = container.NewStack()
