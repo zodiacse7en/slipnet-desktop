@@ -134,10 +134,26 @@ internal/gui             Fyne UI: home, profiles, editor, scanner, logs, setting
 
 ## Prebuilt binaries
 
-[Releases](../../releases) carry `linux-amd64`, `linux-arm64`, `windows-amd64`,
-`darwin-amd64` and `darwin-arm64` builds, produced by `.github/workflows/release.yml`
-for every `v*` tag and once a week on the main branch. Each archive ships with a
-`checksums-*.txt` file.
+[Releases](../../releases) carry `linux-amd64`, `linux-arm64` and `windows-amd64`
+builds, produced by `.github/workflows/release.yml` for every `v*` tag and once a week.
+Each archive ships with a `checksums-*.txt` file.
+
+Apple Silicon and Intel macOS binaries are built on a Mac (the OpenGL framework is part
+of the system SDK, so no extra packages are needed):
+
+```sh
+git clone https://github.com/zodiacse7en/slipnet-desktop && cd slipnet-desktop
+go build -o slipnet-desktop ./cmd/slipnet-desktop            # the host architecture
+GOARCH=amd64 CC="clang -arch x86_64" go build -o slipnet-desktop-intel ./cmd/slipnet-desktop
+```
+
+On Windows the release build is cross-compiled with mingw-w64, the same way:
+
+```sh
+sudo apt install -y mingw-w64
+GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
+  go build -ldflags "-H windowsgui" -o slipnet-desktop.exe ./cmd/slipnet-desktop
+```
 
 ## Notes and limitations
 
