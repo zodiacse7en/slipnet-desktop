@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -51,7 +52,8 @@ type App struct {
 	lang     string
 	status   engine.Status
 	current  string
-	quitting bool
+	quitting   bool
+	rebuilding atomic.Bool
 
 	stack  *fyne.Container
 	pages  map[string]fyne.CanvasObject
@@ -483,7 +485,17 @@ func (a *App) confirmDialog(title, msg string, onOK func()) {
 }
 
 // applyTheme re-reads the visual preferences and rebuilds the interface.
+//
+// Rebuilding constructs every page again, so it must never be entered twice: a
+// widget callback that fires while a page is being built (Select.SetSelected
+// triggers OnChanged) would otherwise recurse and burn CPU and memory with no
+// window ever appearing.
 func (a *App) applyTheme(mode, accent, lang string) {
+	if a.rebuilding.Swap(true) {
+		return
+	}
+	defer a.rebuilding.Store(false)
+
 	i18n.setLang(lang)
 	a.mu.Lock()
 	a.themeID = mode

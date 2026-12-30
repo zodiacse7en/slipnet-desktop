@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/zodiacse7en/slipnet-desktop/internal/engine"
 	"github.com/zodiacse7en/slipnet-desktop/internal/gui"
@@ -40,7 +43,42 @@ func main() {
 	}
 
 	app := gui.New(store, e, bus)
+	runGUI(app, store)
+}
+
+// runGUI starts the interface, turning a startup crash into something the user
+// can actually show us: the GUI subsystem build has no console on Windows, so a
+// panic would otherwise vanish without a trace.
+func runGUI(app *gui.App, store *model.Store) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		msg := fmt.Sprintf("slipnet-desktop stopped: %v\n\n%s\n", r, debug.Stack())
+		fmt.Fprintln(os.Stderr, msg)
+		if path, err := writeCrashLog(store.Path(), msg); err == nil {
+			fmt.Fprintln(os.Stderr, "crash log written to", path)
+		}
+		os.Exit(1)
+	}()
 	app.Run()
+}
+
+// writeCrashLog appends the failure to a file next to the configuration.
+func writeCrashLog(configPath, msg string) (string, error) {
+	dir := filepath.Dir(configPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "slipnet-desktop-crash.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return path, err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "\n==== %s ====\n%s", time.Now().Format(time.RFC3339), msg)
+	return path, err
 }
 
 // runHeadless serves one config with no window, which is the quickest way to

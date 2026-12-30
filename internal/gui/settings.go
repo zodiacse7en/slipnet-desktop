@@ -46,24 +46,30 @@ func newSettingsPage(a *App) *settingsPage {
 		save(cur)
 	}
 
-	themeSel := widget.NewSelect([]string{"system", "dark", "light", "amoled"}, func(v string) {
-		mutate(func(x *model.Settings) { x.Theme = v })
-	})
+	// OnChanged is wired *after* the initial SetSelected: Fyne fires the callback
+	// from SetSelected, and the callback rebuilds the interface — wiring it first
+	// would recurse until the process runs out of memory.
+	themeSel := widget.NewSelect([]string{"system", "dark", "light", "amoled"}, nil)
 	themeSel.SetSelected(st.Theme)
+	themeSel.OnChanged = func(v string) {
+		mutate(func(x *model.Settings) { x.Theme = v })
+	}
 
 	accentNames := make([]string, 0, len(Accents))
 	for _, k := range []string{"blue", "teal", "purple", "green", "orange"} {
 		accentNames = append(accentNames, Accents[k].Name)
 	}
-	accentSel := widget.NewSelect(accentNames, func(v string) {
-		mutate(func(x *model.Settings) { x.Accent = accentIDFromName(v) })
-	})
+	accentSel := widget.NewSelect(accentNames, nil)
 	accentSel.SetSelected(accentName(st.Accent))
+	accentSel.OnChanged = func(v string) {
+		mutate(func(x *model.Settings) { x.Accent = accentIDFromName(v) })
+	}
 
-	langSel := widget.NewSelect([]string{"en", "fa"}, func(v string) {
-		mutate(func(x *model.Settings) { x.Language = v })
-	})
+	langSel := widget.NewSelect([]string{"en", "fa"}, nil)
 	langSel.SetSelected(st.Language)
+	langSel.OnChanged = func(v string) {
+		mutate(func(x *model.Settings) { x.Language = v })
+	}
 
 	hostEntry := widget.NewEntry()
 	hostEntry.SetText(st.ProxyHost)
@@ -130,7 +136,13 @@ func newSettingsPage(a *App) *settingsPage {
 	for _, p := range a.store.Profiles() {
 		profileNames = append(profileNames, p.Name)
 	}
-	autoSel := widget.NewSelect(profileNames, func(v string) {
+	autoSel := widget.NewSelect(profileNames, nil)
+	if p, err := a.store.Profile(st.AutoConnect); err == nil {
+		autoSel.SetSelected(p.Name)
+	} else {
+		autoSel.SetSelected(tr("settings.none"))
+	}
+	autoSel.OnChanged = func(v string) {
 		mutate(func(x *model.Settings) {
 			if v == tr("settings.none") {
 				x.AutoConnect = ""
@@ -140,11 +152,6 @@ func newSettingsPage(a *App) *settingsPage {
 				x.AutoConnect = p.ID
 			}
 		})
-	})
-	if p, err := a.store.Profile(st.AutoConnect); err == nil {
-		autoSel.SetSelected(p.Name)
-	} else {
-		autoSel.SetSelected(tr("settings.none"))
 	}
 
 	general := newPanel(pal, container.NewVBox(

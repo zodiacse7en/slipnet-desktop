@@ -63,23 +63,10 @@ func newScannerPage(a *App) *scannerPage {
 	for _, p := range profiles {
 		names = append(names, p.Name)
 	}
-	s.profileSel = widget.NewSelect(names, func(name string) {
-		if p, err := a.store.ProfileByName(name); err == nil && p != nil {
-			s.domain.SetText(p.Domain)
-			s.transport.SetSelected(strings.ToUpper(p.DNSTransport))
-			s.dohURL.SetText(p.DoHURL)
-			s.resolverTx.SetText(model.RenderResolvers(p.Resolvers))
-		}
-	})
-	if len(names) > 0 {
-		s.profileSel.SetSelected(names[0])
-	}
-
+	// The widgets are built first: Select.SetSelected runs its OnChanged
+	// callback, so the fields it fills must already exist.
 	s.domain = widget.NewEntry()
 	s.domain.SetPlaceHolder("t.example.com")
-	if p := a.store.ActiveProfile(); p != nil {
-		s.domain.SetText(p.Domain)
-	}
 
 	s.transport = widget.NewSelect([]string{"UDP", "TCP", "DOT", "DOH"}, nil)
 	s.transport.SetSelected("UDP")
@@ -90,6 +77,31 @@ func newScannerPage(a *App) *scannerPage {
 	s.resolverTx.SetMinRowsVisible(4)
 	s.resolverTx.SetText(strings.Join(scanner.BuiltIn()[:40], "\n"))
 	s.resolverTx.SetPlaceHolder("8.8.8.8\n1.1.1.1:53")
+
+	s.profileSel = widget.NewSelect(names, func(name string) {
+		p, err := a.store.ProfileByName(name)
+		if err != nil || p == nil {
+			return
+		}
+		s.domain.SetText(p.Domain)
+		s.dohURL.SetText(p.DoHURL)
+		s.resolverTx.SetText(model.RenderResolvers(p.Resolvers))
+		if p.DNSTransport != "" {
+			s.transport.SetSelected(strings.ToUpper(p.DNSTransport))
+		}
+	})
+	if len(names) > 0 {
+		seed := names[0]
+		if act := a.store.ActiveProfile(); act != nil {
+			for _, n := range names {
+				if n == act.Name {
+					seed = n
+					break
+				}
+			}
+		}
+		s.profileSel.SetSelected(seed)
+	}
 
 	s.concurrency = widget.NewEntry()
 	s.concurrency.SetText("16")
