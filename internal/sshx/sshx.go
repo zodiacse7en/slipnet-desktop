@@ -95,7 +95,7 @@ func Dial(ctx context.Context, stream net.Conn, o Options) (*Client, error) {
 	if o.Password != "" {
 		auth = append(auth, ssh.Password(o.Password))
 		// Some servers only accept the interactive variant of keyboard-echo.
-		auth = append(auth, ssh.KeyboardInteractive(func(name, instruction string, questions []string, defaults []string) ([]string, error) {
+		auth = append(auth, ssh.KeyboardInteractive(func(name, instruction string, questions []string, echos []bool) ([]string, error) {
 			answers := make([]string, len(questions))
 			for i := range questions {
 				answers[i] = o.Password
@@ -112,12 +112,17 @@ func Dial(ctx context.Context, stream net.Conn, o Options) (*Client, error) {
 		User:            o.User,
 		Auth:            auth,
 		Timeout:         o.Timeout,
-		BannerCallback:  func(message string) { logf("server banner: %s", strings.TrimSpace(message)) },
+		BannerCallback: func(message string) error {
+			if msg := strings.TrimSpace(message); msg != "" {
+				logf("server banner: %s", msg)
+			}
+			return nil
+		},
 		HostKeyCallback: o.HostKeyCallback,
 	}
 	if conf.HostKeyCallback == nil {
-		conf.HostKeyCallback = func(addr net.Addr, algo string, key []byte) error {
-			logf("host key accepted (%s, fingerprint %s)", algo, fingerprint(key))
+		conf.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			logf("host key accepted (%s, %s)", key.Type(), ssh.FingerprintSHA256(key))
 			return nil
 		}
 	}

@@ -49,7 +49,7 @@ func (l *LocalServer) Listen(addr string) error {
 		return err
 	}
 	l.UDPAddr = udp.LocalAddr().(*net.UDPAddr)
-	l.TCPAddr = tcp.LocalAddr().(*net.TCPAddr)
+	l.TCPAddr = tcp.Addr().(*net.TCPAddr)
 	l.udpConn = udp
 	l.tcpLn = tcp
 	l.sessions = map[uint16]chan []byte{}

@@ -182,12 +182,19 @@ func statusLine(pal Palette, active, connected bool) fyne.CanvasObject {
 	}
 	txt := ""
 	if active {
-		txt = tr("profiles.selected")
+		txt = "★ " + tr("profiles.selected")
 	}
 	if connected {
-		txt = "● " + tr("home.connect") + "ed"
+		if txt != "" {
+			txt += "   "
+		}
+		txt = "● " + tr("common.connected")
 	}
-	l := canvas.NewText(txt, pal.Primary)
+	fg := pal.Primary
+	if connected {
+		fg = pal.Connected
+	}
+	l := canvas.NewText(txt, fg)
 	l.TextSize = 11
 	return l
 }

@@ -293,12 +293,15 @@ func (s *Scanner) probe(ctx context.Context, resolver string) Result {
 	return res
 }
 
-// longName builds a name whose TXT answer tends to be large, exercising the
-// truncation path without leaving the tunnel domain.
+// longName prefixes the tunnel domain with four 12-character labels, which makes
+// the query large enough to expose truncation behaviour without ever leaving the
+// tunnel's own zone.
 func longName(domain string) string {
 	var b strings.Builder
 	for i := 0; i < 4; i++ {
-		b.WriteString(dnsx.Name(strings.TrimSuffix(domain, "."))[:12])
+		label := "pad" + string(rune('A'+i))
+		label += strings.Repeat("x", 12-len(label))
+		b.WriteString(label)
 		b.WriteByte('.')
 	}
 	b.WriteString(strings.TrimSuffix(domain, "."))

@@ -387,8 +387,14 @@ func parseVLESSURI(uri string) (*Profile, error) {
 	return p, nil
 }
 
-func urlQuery(raw string) (map[string]string, error) {
-	out := map[string]string{}
+// urlValues is a decoded query string. Keys are percent-decoded and lookups are
+// exact, mirroring net/url.Values.Get for the single-valued case.
+type urlValues map[string]string
+
+func (v urlValues) Get(name string) string { return v[name] }
+
+func urlQuery(raw string) (urlValues, error) {
+	out := urlValues{}
 	for raw != "" {
 		var kv string
 		if i := strings.IndexByte(raw, '&'); i >= 0 {
@@ -404,6 +410,9 @@ func urlQuery(raw string) (map[string]string, error) {
 			k, v = kv[:i], kv[i+1:]
 		}
 		out[unpercent(k)] = unpercent(v)
+	}
+	if len(out) == 0 {
+		return out, nil
 	}
 	return out, nil
 }

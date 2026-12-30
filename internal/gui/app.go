@@ -159,20 +159,39 @@ func (a *App) build() {
 	), nil, nil, container.NewVBox(navBox))
 
 	side := container.NewPadded(sidebarBody)
-	a.root = container.NewBorder(nil, nil, side, nil, a.stack)
-	// The sidebar is a fixed-width column; the stack fills the rest.
-	a.root = container.NewBorder(nil, nil, nil, nil,
-		container.NewHBox(fixedWidth(side, 232), container.NewPadded(a.stack)))
+	// The sidebar keeps a constant width while the page stack takes the rest.
+	a.root = container.NewBorder(nil, nil, fixedWidth(side, 240), nil, container.NewPadded(a.stack))
 	a.win.SetContent(a.root)
 	a.showPage(pageHome)
 	a.buildMenu()
 	a.installTray()
 }
 
-// fixedWidth pins an object to a constant width using a grid-wrap layout, which
-// is the simplest way to get a stable sidebar without a bespoke Layout type.
+// fixedWidth keeps an object at a constant width while it follows the available
+// height. A layout is required because the built-in layouts either stretch
+// (Border, Center) or wrap (GridWrap) their children.
 func fixedWidth(o fyne.CanvasObject, w float32) *fyne.Container {
-	return container.NewGridWrap(fyne.NewSize(w, 10000), o)
+	return container.New(fixedWidthLayout{w}, o)
+}
+
+// fixedWidthLayout is a single-column layout with a pinned width.
+type fixedWidthLayout struct{ width float32 }
+
+func (f fixedWidthLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for _, o := range objects {
+		o.Move(fyne.NewPos(0, 0))
+		o.Resize(fyne.NewSize(f.width, size.Height))
+	}
+}
+
+func (f fixedWidthLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	h := float32(0)
+	for _, o := range objects {
+		if m := o.MinSize().Height; m > h {
+			h = m
+		}
+	}
+	return fyne.NewSize(f.width, h)
 }
 
 // page constructs a page controller.

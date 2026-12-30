@@ -89,7 +89,7 @@ func DialWebSocket(ctx context.Context, conn net.Conn, host, path string, extra 
 		return nil, fmt.Errorf("websocket upgrade rejected: HTTP %d %s", resp.StatusCode, resp.Status)
 	}
 	want := wsAccept(key)
-	if got := resp.Header.Get("Sec-WebSocket-Accept"); !strings.EqualFold(strings.TrimSpace(got), want) {
+	if got := resp.Get("Sec-WebSocket-Accept"); !strings.EqualFold(strings.TrimSpace(got), want) {
 		return nil, errors.New("websocket upgrade: bad Sec-WebSocket-Accept (proxy did not forward the handshake)")
 	}
 	_ = conn.SetDeadline(time.Time{})
@@ -108,6 +108,9 @@ func wsAccept(key string) string {
 	h := sha1.Sum([]byte(key + wsGUID))
 	return base64.StdEncoding.EncodeToString(h[:])
 }
+
+// Get returns a response header by name, case-insensitively.
+func (h *httpHeader) Get(name string) string { return h.Header[strings.ToLower(name)] }
 
 // httpHeader is the tiny response type used for the upgrade handshake.
 type httpHeader struct {
