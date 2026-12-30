@@ -53,10 +53,16 @@ jobs:
           echo "tests passed: $(grep -c -- '--- PASS' test.log)"
           echo "tests failed: $(grep -c -- '--- FAIL' test.log)"
           echo "failing packages:"
-          grep -E '^(FAIL|--- FAIL)' test.log | head -20
+          grep -E '^(FAIL|--- FAIL)' test.log | head -20 | sed 's/^/::error::/'
+          # The first failure with its surrounding lines, as annotations: the job
+          # log itself is not reachable through the API from here.
+          awk '/--- FAIL/{f=1} f{print; n++} n>28{exit}' test.log \
+            | tr -d '\000' | head -28 | sed 's/^/::error::/' 
       - name: Build
+        if: always()
         run: go build -o bin/slipnet-desktop ./cmd/slipnet-desktop 2>&1 | tee build.log
       - name: Smoke test the binary
+        if: always()
         run: ./bin/slipnet-desktop -version 2>&1 | tee version.log
       # The GUI cannot be exercised by unit tests, so start it for real on a
       # virtual display: this catches driver, theme and layout failures that a
@@ -160,7 +166,8 @@ jobs:
               } >> report.md
             fi
           fi
-          body=$(head -c 58000 report.md)
+          tr -d '\000-\010\013\014\016-\037' < report.md | head -c 58000 > report.safe.md
+          body=$(cat report.safe.md)
           jq -n --arg body "$body" '{body: $body}' > payload.json
           gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
             --input payload.json >/dev/null || echo "::warning::could not post the build report"
@@ -170,6 +177,23 @@ jobs:
         with:
           name: gui-screenshot
           path: /tmp/gui.png
+          if-no-files-found: ignore
+      # Raw logs, because the Actions log endpoint is not readable from here and
+      # the comment is truncated: this is the full, unedited evidence.
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-evidence
+          path: |
+            vet.log
+            test.log
+            test.status
+            build.log
+            version.log
+            gui.log
+            report.txt
+            /tmp/gui.png
           if-no-files-found: ignore
       - name: Enforce the results
         if: always()
