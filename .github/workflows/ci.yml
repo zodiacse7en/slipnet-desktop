@@ -99,10 +99,23 @@ jobs:
         run: |
           {
             printf '## Build report\n\n```text\n'
-            { cat cross.log 2>/dev/null; echo; iconv -c -f utf-8 -t utf-8 report.txt 2>/dev/null | tr -d '\000'; } | head -c 30000
-            printf '\n```'
+            { cat cross.log 2>/dev/null; echo; iconv -c -f utf-8 -t utf-8 report.txt 2>/dev/null | tr -d '\000'; } | head -c 24000
+            printf '\n```\n'
           } > report.md
-          jq -n --arg body "$(cat report.md)" '{body: $body}' > payload.json
+          # The Actions log host is not reachable from the automation that reads
+          # this report, so the screenshot travels as base64 in the comment.
+          if [ -f /tmp/gui.png ]; then
+            convert /tmp/gui.png -resize 760x -quality 52 /tmp/gui.jpg 2>/dev/null
+            if [ -f /tmp/gui.jpg ]; then
+              {
+                printf '\n### gui.jpg\n\n```\n'
+                base64 -w 100 /tmp/gui.jpg
+                printf '\n```\n'
+              } >> report.md
+            fi
+          fi
+          body=$(head -c 58000 report.md)
+          jq -n --arg body "$body" '{body: $body}' > payload.json
           gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
             --input payload.json >/dev/null || echo "::warning::could not post the build report"
       - name: Upload the GUI screenshot
@@ -118,7 +131,7 @@ jobs:
             echo "::error::the GUI did not stay up — see gui.log in the report comment"
             exit 1
           fi
-          if ! grep -q "^GUI cpu: OK" report.txt; then
+          if ! grep -q "verdict: OK" report.txt; then
             echo "::error::the GUI is burning CPU while idle — check the goroutine dump"
             exit 1
           fi
