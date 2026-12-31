@@ -279,8 +279,11 @@ func (p *profilesPage) updateActive(s engine.Status) {
 	if p == nil {
 		return
 	}
+	// Only the things the card shows are compared. The number of open
+	// connections changes on every request, and rebuilding every card for it
+	// made the list expensive to look at.
 	changed := s.State != p.lastShown.State || s.ProfileID != p.lastShown.ProfileID ||
-		s.Retries != p.lastShown.Retries || s.Active != p.lastShown.Active
+		s.Retries != p.lastShown.Retries || s.LastError != p.lastShown.LastError
 	p.lastShown = s
 	if changed && p.app.currentPage() == pageProfiles {
 		p.reload()

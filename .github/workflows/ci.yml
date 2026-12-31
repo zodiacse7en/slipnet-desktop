@@ -120,6 +120,21 @@ jobs:
             sleep 4
             kill -9 "$pid" 2>/dev/null
           fi
+          # The profile list is the page the layout complaint was about, so it
+          # gets a picture of its own: the cards have to be visibly shorter
+          # than the three lines and the stacked buttons they replaced.
+          ./bin/slipnet-desktop -config /tmp/cfg -page profiles > gui-profiles.log 2>&1 &
+          pid2=$!
+          sleep 8
+          if kill -0 "$pid2" 2>/dev/null; then
+            scrot -o /tmp/gui-profiles.png 2>/dev/null \
+              || import -window root /tmp/gui-profiles.png 2>/dev/null \
+              || xwd -root -silent 2>/dev/null | convert xwd:- /tmp/gui-profiles.png 2>/dev/null
+            test -s /tmp/gui-profiles.png || echo "::warning::no profiles screenshot was captured"
+            kill -9 "$pid2" 2>/dev/null
+          else
+            echo "::warning::the app did not stay up on the profiles page"
+          fi
           if [ "$cpu" -le 45 ]; then verdict=OK; else verdict=HOT; fi
           echo "::notice::GUI process=$status cpu=${cpu}% rss=${rss}MB verdict=${verdict}"
           {
@@ -164,6 +179,7 @@ jobs:
             tr -d '\000' < report.txt 2>/dev/null || echo "(no gui report)"
             echo
             echo "screenshot: $([ -s /tmp/gui.png ] && stat -c '%s bytes' /tmp/gui.png || echo MISSING)"
+            echo "profiles screenshot: $([ -s /tmp/gui-profiles.png ] && stat -c '%s bytes' /tmp/gui-profiles.png || echo MISSING)"
           } > evidence.txt
           {
             printf '## Build report\n\n```text\n'
@@ -182,6 +198,16 @@ jobs:
               } >> report.md
             fi
           fi
+          if [ -f /tmp/gui-profiles.png ]; then
+            convert /tmp/gui-profiles.png -resize 760x -quality 52 /tmp/gui-profiles.jpg 2>/dev/null
+            if [ -f /tmp/gui-profiles.jpg ]; then
+              {
+                printf '\n### gui-profiles.jpg\n\n```\n'
+                base64 -w 100 /tmp/gui-profiles.jpg
+                printf '\n```\n'
+              } >> report.md
+            fi
+          fi
           tr -d '\000-\010\013\014\016-\037' < report.md | head -c 58000 > report.safe.md
           body=$(cat report.safe.md)
           jq -n --arg body "$body" '{body: $body}' > payload.json
@@ -192,7 +218,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gui-screenshot
-          path: /tmp/gui.png
+          path: |
+            /tmp/gui.png
+            /tmp/gui-profiles.png
           if-no-files-found: ignore
       # Raw logs, because the Actions log endpoint is not readable from here and
       # the comment is truncated: this is the full, unedited evidence.
@@ -208,8 +236,10 @@ jobs:
             build.log
             version.log
             gui.log
+            gui-profiles.log
             report.txt
             /tmp/gui.png
+            /tmp/gui-profiles.png
           if-no-files-found: ignore
       - name: Enforce the results
         if: always()
