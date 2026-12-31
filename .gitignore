@@ -1,2 +1,9 @@
+/bin/
+/dist/
+build/
+*.log
+local.properties
+.DS_Store
+vendor/
 __pycache__/
 *.pyc
