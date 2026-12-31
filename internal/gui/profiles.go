@@ -104,16 +104,16 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	name.TextSize = 15
 	name.TextStyle = fyne.TextStyle{Bold: true}
 
-	// The transport and the domain sit beside the name; the numbers go on
-	// the second line.
+	// The transport and the domain lead the second line, with the numbers
+	// after them. Beside the name they read as part of it, which is
+	// confusing when the profile is called something like "Berlin DNSTT".
 	lineColor := pal.TextMuted
 	if !meta.Supports {
 		lineColor = pal.Warning
 	}
-	line := canvas.NewText(meta.Name+" · "+orDash(pr.Domain), lineColor)
-	line.TextSize = 12
 
-	bits := make([]string, 0, 6)
+	bits := make([]string, 0, 8)
+	bits = append(bits, meta.Name+" · "+orDash(pr.Domain))
 	if len(pr.Resolvers) > 0 {
 		bits = append(bits, fmt.Sprintf("%d resolvers", len(pr.Resolvers)))
 	}
@@ -137,7 +137,7 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 		bits = append(bits, "pinned")
 	}
 	detailText := strings.Join(bits, " · ")
-	detailColor := pal.TextMuted
+	detailColor := lineColor
 	// A running profile shows its live engine state in front of the facts.
 	if st.ProfileID == pr.ID && st.State != engine.StateDisconnected {
 		badge := "● " + string(st.State)
@@ -151,15 +151,14 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 		detailColor = stateColor(pal, st.State)
 	}
 	details := canvas.NewText(detailText, detailColor)
-	details.TextSize = 11
+	details.TextSize = 12
 	if msg := pr.Validate(); msg != "" && !meta.Supports {
 		details.Text = tr("common.unsupported") + ": " + msg
 		details.Color = pal.Warning
 	}
 
-	// The name and the transport share the first line, the numbers the
-	// second. Two lines is the whole card.
-	summary := container.NewVBox(container.NewHBox(name, line), details)
+	// Two lines is the whole card: the name, then everything else.
+	summary := container.NewVBox(name, details)
 
 	connectBtn := widget.NewButtonWithIcon("", theme.MediaPlayIcon(), func() {
 		p.app.store.SetActive(pr.ID)
