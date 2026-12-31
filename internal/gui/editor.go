@@ -18,7 +18,8 @@ import (
 
 // field couples a widget with the function that copies its value into the
 // profile. The editor applies the whole list on save, so a cancelled dialog
-// never writes anything back.
+// never writes anything back. Display-only fields (a section heading, a note)
+// carry no function to apply; applyFields skips those.
 type field struct {
 	item  *widget.FormItem
 	apply func()
@@ -103,14 +104,14 @@ func (e *editor) multi(label string, rows int, get func() string, set func(strin
 
 func (e *editor) section(title string) {
 	t := sectionTitle(e.app.palette(), title)
-	e.opts = append(e.opts, field{item: widget.NewFormItem("", t)})
+	e.opts = append(e.opts, field{item: widget.NewFormItem("", t), apply: func() {}})
 }
 
 func (e *editor) info(text string) {
 	l := widget.NewLabel(text)
 	l.Wrapping = fyne.TextWrapWord
 	l.Importance = widget.LowImportance
-	e.opts = append(e.opts, field{item: widget.NewFormItem("", l)})
+	e.opts = append(e.opts, field{item: widget.NewFormItem("", l), apply: func() {}})
 }
 
 // editProfile opens (or reopens) the profile form.
@@ -257,6 +258,12 @@ func (a *App) editProfileNotice(p *model.Profile, warn string) {
 
 	applyFields := func() {
 		for _, f := range e.opts {
+			// A field without an apply function is a heading or a note. Calling
+			// it anyway is a nil function call, which is a crash, and the crash
+			// happens on every save because the basic section is always there.
+			if f.apply == nil {
+				continue
+			}
 			f.apply()
 		}
 	}
