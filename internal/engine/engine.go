@@ -384,15 +384,16 @@ func (e *Engine) attempt(ctx context.Context, p *model.Profile) error {
 	// The tunnel library reports success as soon as the session is started, and
 	// that happens before a single packet has travelled. Calling that
 	// "connected" is a lie: the proxy listens and every request through it
-	// fails. So the tunnel is asked to carry one real connection first.
+	// fails. So the whole local path - the SOCKS listener, its dial and the
+	// tunnel behind it - is asked to carry one real exchange first.
 	//
 	// A profile that only encrypts DNS has no TCP path to test, so it is left
 	// alone: there is nothing to carry the probe.
 	if settings.VerifyTunnel && tunnel.CarriesTCP(exit) {
-		if err := verifyTunnel(ctx, exit); err != nil {
+		if err := verifyTunnel(ctx, socks.BoundAddr(), socks.User, socks.Pass, exit); err != nil {
 			e.teardown()
-			return fmt.Errorf("the tunnel did not carry any traffic: %w "+
-				"(turn off \"Verify the tunnel\" in the settings if the exit only carries DNS)", err)
+			return fmt.Errorf("%w (turn off \"Verify the tunnel\" in the settings "+
+				"if the exit only carries DNS)", err)
 		}
 	}
 
@@ -447,54 +448,6 @@ func (e *Engine) generation() int {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return e.gen
-}
-
-// probeTargets are the addresses the tunnel is asked to reach before the
-// session is called connected. They are public DNS servers, so an exit that
-// allows DNS - the whole point of a DNS tunnel - allows them. A couple of
-// HTTPS ports are in the list too, for an exit that only forwards web traffic.
-var probeTargets = []string{
-	"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53", "8.8.4.4:53",
-	"1.1.1.1:443", "9.9.9.9:443",
-}
-
-// verifyTunnel asks the tunnel to carry one connection. A tunnel that cannot
-// do that is not connected, whatever the library says about it.
-//
-// The check keeps trying for a while: a DNS tunnel needs a moment to bring
-// its session up, and the first attempt is often made before the session is
-// ready. It gives up after a minute rather than sitting there forever.
-//
-// This sends one connection to a public DNS server through the exit, which
-// tells that server the address of the exit. Nothing else is sent, and the
-// check can be turned off in the settings.
-func verifyTunnel(ctx context.Context, exit tunnel.Exit) error {
-	deadline := time.Now().Add(60 * time.Second)
-	var last error
-	for time.Now().Before(deadline) {
-		for _, target := range probeTargets {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			conn, err := exit.DialContext(probeCtx, "tcp", target)
-			cancel()
-			if err == nil {
-				_ = conn.Close()
-				return nil
-			}
-			last = err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(3 * time.Second):
-		}
-	}
-	if last == nil {
-		last = errors.New("no probe target could be reached")
-	}
-	return last
 }
 
 // listenConfig resolves the effective bind address and ports for a profile.

@@ -2,13 +2,16 @@ package engine
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
 
 	"github.com/zodiacse7en/slipnet-desktop/internal/logx"
 	"github.com/zodiacse7en/slipnet-desktop/internal/model"
+	"github.com/zodiacse7en/slipnet-desktop/internal/proxy"
 	"github.com/zodiacse7en/slipnet-desktop/internal/tunnel"
 )
 
@@ -220,13 +223,86 @@ func (f *fakeExit) DialContext(ctx context.Context, network, addr string) (net.C
 func (f *fakeExit) Description() string { return "fake" }
 func (f *fakeExit) Close() error       { return nil }
 
+// fakeDNSServer answers DNS questions over TCP the way RFC 7766 asks for: a
+// two byte length in front of the message. It returns the address it listens
+// on.
+func fakeDNSServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				var head [2]byte
+				if _, err := io.ReadFull(conn, head[:]); err != nil {
+					return
+				}
+				query := make([]byte, binary.BigEndian.Uint16(head[:]))
+				if _, err := io.ReadFull(conn, query); err != nil {
+					return
+				}
+				answer := fakeDNSAnswer(query)
+				frame := binary.BigEndian.AppendUint16(nil, uint16(len(answer)))
+				frame = append(frame, answer...)
+				_, _ = conn.Write(frame)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// fakeDNSAnswer answers the question with a single A record.
+func fakeDNSAnswer(query []byte) []byte {
+	if len(query) < 12 {
+		return query
+	}
+	header := make([]byte, 12)
+	copy(header, query)
+	header[2] |= 0x80 // this is a response
+	binary.BigEndian.PutUint16(header[4:], 1)
+	question := query[12:]
+	record := []byte{
+		0xc0, 0x0c, // the name of the question
+		0x00, 0x01, // type A
+		0x00, 0x01, // class IN
+		0x00, 0x00, 0x00, 0x3c, // TTL
+		0x00, 0x04, // four bytes of address
+		93, 184, 216, 34,
+	}
+	out := append(header, question...)
+	return append(out, record...)
+}
+
+// startSocks starts a local SOCKS5 listener that dials through the given
+// function, the way the engine sets it up, and returns its address.
+func startSocks(t *testing.T, dial proxy.Dialer) string {
+	t.Helper()
+	srv := &proxy.Server{Kind: "socks5", Addr: "127.0.0.1:0", Dial: dial}
+	if err := srv.Listen(); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	return srv.BoundAddr()
+}
+
 // TestVerifyTunnelRefusesADeadPath covers the "connected" that was reported
-// while nothing worked: the tunnel has to carry a real connection before the
+// while nothing worked: the tunnel has to carry a real exchange before the
 // session counts as connected.
 func TestVerifyTunnelRefusesADeadPath(t *testing.T) {
+	dead := startSocks(t, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return nil, errors.New("the path is dead")
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := verifyTunnel(ctx, &fakeExit{fail: true}); err == nil {
+	if err := verifyTunnel(ctx, dead, "", "", &fakeExit{fail: true}); err == nil {
 		t.Error("a path that carries nothing must not pass the check")
 	}
 }
@@ -234,20 +310,63 @@ func TestVerifyTunnelRefusesADeadPath(t *testing.T) {
 // TestVerifyTunnelAcceptsAWorkingPath is the other half: a tunnel that
 // carries a connection is connected.
 func TestVerifyTunnelAcceptsAWorkingPath(t *testing.T) {
+	dns := fakeDNSServer(t)
+	// The tunnel is the dial behind the local proxy: every target lands on
+	// the fake DNS server.
+	live := startSocks(t, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", dns)
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := verifyTunnel(ctx, &fakeExit{}); err != nil {
+	if err := verifyTunnel(ctx, live, "", "", &fakeExit{}); err != nil {
 		t.Errorf("a working path was refused: %v", err)
+	}
+}
+
+// TestVerifyTunnelNeedsTheAnswer proves the check asks a real question: a
+// path that opens the connection but never answers is not a working path.
+func TestVerifyTunnelNeedsTheAnswer(t *testing.T) {
+	// A listener that accepts and stays silent.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				// Hold the connection open without answering.
+				time.Sleep(2 * time.Second)
+				conn.Close()
+			}()
+		}
+	}()
+	silent := startSocks(t, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", ln.Addr().String())
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := verifyTunnel(ctx, silent, "", "", &fakeExit{}); err == nil {
+		t.Error("a path that never answers must not pass the check")
 	}
 }
 
 // TestVerifyTunnelGivesUpWhenTheContextEnds keeps the check bounded: a tunnel
 // that never answers must not hold the connect open forever.
 func TestVerifyTunnelGivesUpWhenTheContextEnds(t *testing.T) {
+	dead := startSocks(t, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return nil, errors.New("the path is dead")
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	err := verifyTunnel(ctx, &fakeExit{fail: true})
+	err := verifyTunnel(ctx, dead, "", "", &fakeExit{fail: true})
 	if err == nil {
 		t.Fatal("the check passed a dead path")
 	}
