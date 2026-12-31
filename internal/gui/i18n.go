@@ -103,6 +103,7 @@ var translations = map[string]map[string]string{
 		"logs.debug":       "نمایش خطوط debug",
 		"settings.accent":  "رنگ تأکید",
 		"settings.storage": "فایل پیکربندی",
+		"settings.verify":  "قبل از اعلام اتصال، تونل بررسی شود",
 		"about.title":      "درباره اسلیپ‌نت",
 	},
 }
@@ -312,6 +313,7 @@ var english = map[string]string{
 	"settings.autoconnect": "Auto-connect profile",
 	"settings.start_min": "Start minimized",
 	"settings.tray":    "Minimize to tray",
+	"settings.verify":  "Verify the tunnel before reporting it connected",
 	"settings.behaviour": "Behaviour",
 	"settings.storage":  "Configuration file",
 	"settings.open_dir": "Open folder",

@@ -327,8 +327,8 @@ func (e *editor) password(label string, get func() string, set func(string)) {
 func (e *editor) resolverField(p *model.Profile) {
 	entry := widget.NewMultiLineEntry()
 	entry.SetMinRowsVisible(3)
-	entry.SetText(model.RenderResolvers(p.Resolvers))
-	entry.SetPlaceHolder("8.8.8.8:53:0,1.1.1.1:53:0")
+	entry.SetText(model.DisplayResolvers(p.Resolvers))
+	entry.SetPlaceHolder("8.8.8.8, 1.1.1.1")
 	btn := widget.NewButtonWithIcon(tr("scanner.builtin"), theme.ViewRefreshIcon(), func() {
 		list := scanner.BuiltIn()
 		if len(list) > 12 {
@@ -338,7 +338,7 @@ func (e *editor) resolverField(p *model.Profile) {
 		for _, l := range list {
 			rs = append(rs, model.Resolver{Host: l, Port: 53})
 		}
-		entry.SetText(model.RenderResolvers(rs))
+		entry.SetText(model.DisplayResolvers(rs))
 	})
 	// The pool is the user's own list of resolvers that were found to work, kept on
 	// the Scanner page; a new profile should start from it rather than from the
@@ -350,53 +350,18 @@ func (e *editor) resolverField(p *model.Profile) {
 			e.app.infoDialog(tr("scanner.pool"), "The pool is empty — scan and save some resolvers first.")
 			return
 		}
-		mine := parseResolverLines(entry.Text)
+		mine := model.ParseResolverList(entry.Text)
 		// Merged rather than replaced: whatever the profile already had stays first,
 		// because an operator who listed an authoritative resolver means it.
-		entry.SetText(model.RenderResolvers(model.MergeResolvers(mine, extra, 0)))
+		entry.SetText(model.DisplayResolvers(model.MergeResolvers(mine, extra, 0)))
 	})
 	e.opts = append(e.opts, field{
 		item: widget.NewFormItem(tr("editor.resolvers"),
 			container.NewBorder(nil, nil, nil, container.NewHBox(container.NewPadded(btn), container.NewPadded(pool)), entry)),
 		apply: func() {
-			p.Resolvers = parseResolverLines(entry.Text)
+			p.Resolvers = model.ParseResolverList(entry.Text)
 		},
 	})
-}
-
-// parseResolverLines accepts commas, spaces or newlines between entries.
-func parseResolverLines(text string) []model.Resolver {
-	var out []model.Resolver
-	for _, chunk := range strings.FieldsFunc(text, func(r rune) bool {
-		return r == ',' || r == '\n' || r == '\r' || r == ' ' || r == '\t' || r == ';'
-	}) {
-		chunk = strings.TrimSpace(chunk)
-		if chunk == "" {
-			continue
-		}
-		host, port, auth := chunk, 53, false
-		if i := strings.LastIndexByte(chunk, ':'); i > 0 {
-			if v, err := strconv.Atoi(chunk[i+1:]); err == nil {
-				// Could be port or the authoritative flag: "a.b.c.d:53:1".
-				head := chunk[:i]
-				if j := strings.LastIndexByte(head, ':'); j > 0 {
-					if pv, err2 := strconv.Atoi(head[j+1:]); err2 == nil {
-						host = head[:j]
-						port = pv
-						auth = v == 1
-					}
-				} else {
-					host = head
-					port = v
-				}
-			}
-		}
-		if host == "" {
-			continue
-		}
-		out = append(out, model.Resolver{Host: host, Port: port, Authoritative: auth})
-	}
-	return out
 }
 
 func tunnelNames() []string {

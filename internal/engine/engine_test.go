@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -174,5 +176,82 @@ func TestSeriesCopyIsIndependent(t *testing.T) {
 	st := e.Status()
 	if st.UpRate != 5 || st.DownRate != 7 {
 		t.Errorf("rates come from the last sample: %+v", st)
+	}
+}
+
+// TestDisconnectDoesNotWaitForTheSession covers the complaint that
+// disconnecting froze the interface: the wait for the tunnel to close used to
+// happen on the thread that draws the window.
+func TestDisconnectDoesNotWaitForTheSession(t *testing.T) {
+	e := newTestEngine(t)
+	// A session that never finishes, which is what a stuck tunnel looks like.
+	rt := &profileRuntime{cancel: func() {}, done: make(chan struct{})}
+	e.mu.Lock()
+	e.watchers["stuck"] = rt
+	e.mu.Unlock()
+
+	start := time.Now()
+	e.Disconnect()
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Disconnect took %s; the window waits with it", elapsed)
+	}
+	if st := e.Status(); st.State != StateDisconnected {
+		t.Errorf("state = %q, want %q", st.State, StateDisconnected)
+	}
+	e.mu.Lock()
+	left := len(e.watchers)
+	e.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d sessions are still registered", left)
+	}
+}
+
+// fakeExit is a tunnel that either carries everything or nothing.
+type fakeExit struct{ fail bool }
+
+func (f *fakeExit) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if f.fail {
+		return nil, errors.New("the path is dead")
+	}
+	conn, peer := net.Pipe()
+	go peer.Close()
+	return conn, nil
+}
+func (f *fakeExit) Description() string { return "fake" }
+func (f *fakeExit) Close() error       { return nil }
+
+// TestVerifyTunnelRefusesADeadPath covers the "connected" that was reported
+// while nothing worked: the tunnel has to carry a real connection before the
+// session counts as connected.
+func TestVerifyTunnelRefusesADeadPath(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := verifyTunnel(ctx, &fakeExit{fail: true}); err == nil {
+		t.Error("a path that carries nothing must not pass the check")
+	}
+}
+
+// TestVerifyTunnelAcceptsAWorkingPath is the other half: a tunnel that
+// carries a connection is connected.
+func TestVerifyTunnelAcceptsAWorkingPath(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := verifyTunnel(ctx, &fakeExit{}); err != nil {
+		t.Errorf("a working path was refused: %v", err)
+	}
+}
+
+// TestVerifyTunnelGivesUpWhenTheContextEnds keeps the check bounded: a tunnel
+// that never answers must not hold the connect open forever.
+func TestVerifyTunnelGivesUpWhenTheContextEnds(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := verifyTunnel(ctx, &fakeExit{fail: true})
+	if err == nil {
+		t.Fatal("the check passed a dead path")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("the check took %s to give up", elapsed)
 	}
 }

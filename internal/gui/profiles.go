@@ -82,6 +82,11 @@ func (p *profilesPage) reload() {
 }
 
 // card renders one profile with its inline actions.
+//
+// The card is two lines and a row of icons: the name with the transport beside
+// it, the numbers underneath, and the actions to the right of both. It used to
+// be three lines of text, a footer and five stacked buttons, so a list of
+// profiles was mostly buttons.
 func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	pal := p.app.palette()
 	st := p.app.currentStatus()
@@ -89,10 +94,18 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	connected := st.ProfileID == pr.ID && st.State == engine.StateConnected
 	meta := pr.Meta()
 
-	name := canvas.NewText(pr.Name, pal.Text)
-	name.TextSize = 16
+	// The selected profile wears a star. The card used to say so in a footer
+	// of its own, which cost a line per profile.
+	nameText := pr.Name
+	if active {
+		nameText = "★ " + nameText
+	}
+	name := canvas.NewText(nameText, pal.Text)
+	name.TextSize = 15
 	name.TextStyle = fyne.TextStyle{Bold: true}
 
+	// The transport and the domain sit beside the name; the numbers go on
+	// the second line.
 	lineColor := pal.TextMuted
 	if !meta.Supports {
 		lineColor = pal.Warning
@@ -100,7 +113,7 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	line := canvas.NewText(meta.Name+" · "+orDash(pr.Domain), lineColor)
 	line.TextSize = 12
 
-	var bits []string
+	bits := make([]string, 0, 6)
 	if len(pr.Resolvers) > 0 {
 		bits = append(bits, fmt.Sprintf("%d resolvers", len(pr.Resolvers)))
 	}
@@ -125,7 +138,7 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	}
 	detailText := strings.Join(bits, " · ")
 	detailColor := pal.TextMuted
-	// A running profile shows its live engine state instead of a static line.
+	// A running profile shows its live engine state in front of the facts.
 	if st.ProfileID == pr.ID && st.State != engine.StateDisconnected {
 		badge := "● " + string(st.State)
 		if st.State == engine.StateReconnecting && st.Retries > 0 {
@@ -134,7 +147,7 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 		if st.State == engine.StateError && st.LastError != "" {
 			badge += ": " + truncate(st.LastError, 60)
 		}
-		detailText = badge + "\n" + detailText
+		detailText = badge + " · " + detailText
 		detailColor = stateColor(pal, st.State)
 	}
 	details := canvas.NewText(detailText, detailColor)
@@ -144,25 +157,27 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 		details.Color = pal.Warning
 	}
 
-	body := container.NewVBox(name, line, details)
+	// The name and the transport share the first line, the numbers the
+	// second. Two lines is the whole card.
+	summary := container.NewVBox(container.NewHBox(name, line), details)
 
-	connectBtn := widget.NewButtonWithIcon(tr("profiles.connect"), theme.MediaPlayIcon(), func() {
+	connectBtn := widget.NewButtonWithIcon("", theme.MediaPlayIcon(), func() {
 		p.app.store.SetActive(pr.ID)
 		p.app.connectID(pr.ID)
 	})
 	connectBtn.Importance = widget.HighImportance
 
-	selectBtn := widget.NewButtonWithIcon(tr("profiles.select"), theme.ConfirmIcon(), func() {
+	selectBtn := widget.NewButtonWithIcon("", theme.ConfirmIcon(), func() {
 		p.app.store.SetActive(pr.ID)
 		p.reload()
 	})
 	if active {
 		selectBtn.Importance = widget.HighImportance
 	}
-	editBtn := widget.NewButtonWithIcon(tr("profiles.edit"), theme.DocumentCreateIcon(), func() {
+	editBtn := widget.NewButtonWithIcon("", theme.DocumentCreateIcon(), func() {
 		p.app.editProfile(pr)
 	})
-	scanBtn := widget.NewButtonWithIcon(tr("nav.scanner"), theme.SearchIcon(), func() {
+	scanBtn := widget.NewButtonWithIcon("", theme.SearchIcon(), func() {
 		p.app.store.SetActive(pr.ID)
 		if p.app.scanner != nil {
 			p.app.scanner.setProfile(pr.ID)
@@ -172,7 +187,9 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	moreBtn := widget.NewButtonWithIcon("", theme.MoreVerticalIcon(), func() { p.menu(pr) })
 	moreBtn.Importance = widget.LowImportance
 
-	actions := container.NewVBox(
+	// The actions sit in a row: stacked vertically they made every profile
+	// five rows tall, and the list of profiles was mostly buttons.
+	actions := container.NewHBox(
 		container.NewPadded(selectBtn),
 		container.NewPadded(connectBtn),
 		container.NewPadded(editBtn),
@@ -180,8 +197,7 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 		container.NewPadded(moreBtn),
 	)
 
-	top := container.NewBorder(nil, nil, nil, actions, body)
-	card := newPanel(pal, container.NewVBox(top, statusLine(pal, active, connected)))
+	card := newPanel(pal, container.NewBorder(nil, nil, nil, actions, summary))
 	if connected {
 		card.surface.StrokeColor = pal.Connected
 		card.surface.StrokeWidth = 2
@@ -192,31 +208,11 @@ func (p *profilesPage) card(pr *model.Profile) fyne.CanvasObject {
 	return card
 }
 
-// statusLine marks the selected and connected profiles in the card footer.
-func statusLine(pal Palette, active, connected bool) fyne.CanvasObject {
-	if !active && !connected {
-		return widget.NewLabel("")
-	}
-	txt := ""
-	if active {
-		txt = "★ " + tr("profiles.selected")
-	}
-	if connected {
-		if txt != "" {
-			txt += "   "
-		}
-		txt = "● " + tr("common.connected")
-	}
-	fg := pal.Primary
-	if connected {
-		fg = pal.Connected
-	}
-	l := canvas.NewText(txt, fg)
-	l.TextSize = 11
-	return l
-}
-
 // menu opens the secondary actions for a profile.
+//
+// It is a list of rows - an icon and a label each - rather than a column of
+// wide buttons with the label centred over the icon, which is what made the
+// menu read as a wall of buttons.
 func (p *profilesPage) menu(pr *model.Profile) {
 	var d dialog.Dialog
 	close := func() {
@@ -224,32 +220,29 @@ func (p *profilesPage) menu(pr *model.Profile) {
 			d.Hide()
 		}
 	}
+	item := func(label string, icon fyne.Resource, action func()) *widget.Button {
+		b := widget.NewButtonWithIcon("", icon, func() {
+			close()
+			action()
+		})
+		b.SetText(label)
+		b.Alignment = widget.ButtonAlignLeading
+		b.Importance = widget.LowImportance
+		return b
+	}
 	buttons := container.NewVBox(
-		widget.NewButtonWithIcon(tr("profiles.qr"), theme.GridIcon(), func() {
-			close()
-			p.app.qrDialog(pr)
-		}),
-		widget.NewButtonWithIcon(tr("common.copy"), theme.ContentCopyIcon(), func() {
-			close()
-			p.app.clipboardCopy(model.URI(pr))
-		}),
-		widget.NewButtonWithIcon(tr("profiles.duplicate"), theme.ContentAddIcon(), func() {
-			close()
-			p.duplicate(pr)
-		}),
-		widget.NewButtonWithIcon(boolLabel(pr.Pinned, tr("profiles.pin"), tr("profiles.unpin")), theme.ListIcon(), func() {
-			close()
+		item(tr("profiles.qr"), theme.GridIcon(), func() { p.app.qrDialog(pr) }),
+		item(tr("common.copy"), theme.ContentCopyIcon(), func() { p.app.clipboardCopy(model.URI(pr)) }),
+		item(tr("profiles.duplicate"), theme.ContentAddIcon(), func() { p.duplicate(pr) }),
+		item(boolLabel(pr.Pinned, tr("profiles.pin"), tr("profiles.unpin")), theme.ListIcon(), func() {
 			pr.Pinned = !pr.Pinned
 			_ = p.app.store.SaveProfile(pr)
 			p.reload()
 		}),
-		widget.NewButtonWithIcon(tr("profiles.delete"), theme.DeleteIcon(), func() {
-			close()
-			p.confirmDelete(pr)
-		}),
+		item(tr("profiles.delete"), theme.DeleteIcon(), func() { p.confirmDelete(pr) }),
 	)
 	d = dialog.NewCustom(pr.Name, tr("common.close"), container.NewPadded(buttons), p.app.win)
-	d.Resize(fyne.NewSize(300, 330))
+	d.Resize(fyne.NewSize(260, 280))
 	d.Show()
 }
 

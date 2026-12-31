@@ -26,6 +26,11 @@ type Settings struct {
 	StartMinimized bool  `json:"startMinimized"`
 	MinimizeToTray bool  `json:"minimizeToTray"`
 	AllowUDP       bool  `json:"allowUdp"`  // relay SOCKS5 UDP directly (not tunneled)
+	// VerifyTunnel makes the engine ask the tunnel to carry a real connection
+	// before the session is called connected. The tunnel library reports
+	// success before any packet has travelled, so without this the interface
+	// says "connected" while nothing works.
+	VerifyTunnel   bool  `json:"verifyTunnel"`
 	DebugLog       bool  `json:"debugLog"`
 	KeepAwake      bool  `json:"keepAwake"`
 	DefaultResolver string `json:"defaultResolver"`
@@ -50,6 +55,7 @@ func DefaultSettings() Settings {
 		// a tray the user cannot see reads as a process stuck in the background.
 		MinimizeToTray: false,
 		DebugLog:   false,
+		VerifyTunnel: true,
 		WindowSize: [2]int{1120, 780},
 	}
 }
@@ -112,6 +118,13 @@ func OpenStore(dir string) (*Store, error) {
 	if reflect.DeepEqual(disk.Settings, Settings{}) {
 		disk.Settings = DefaultSettings()
 	}
+	// A settings file written before the tunnel check existed has no
+	// "verifyTunnel" key, and a missing key unmarshals to false - which would
+	// silently turn the check off for everyone who already had a
+	// configuration. So the key is looked for in the file itself.
+	if !settingsHasKey(raw, "verifyTunnel") {
+		disk.Settings.VerifyTunnel = true
+	}
 	if disk.NextOrder == 0 {
 		disk.NextOrder = 1
 	}
@@ -121,6 +134,26 @@ func OpenStore(dir string) (*Store, error) {
 	disk.Profiles = dedupe(disk.Profiles)
 	s.db = disk
 	return s, nil
+}
+
+// settingsHasKey reports whether the settings block of a stored document
+// carries the named key. It is how a setting added in a later version is told
+// apart from one the user has explicitly turned off.
+func settingsHasKey(raw []byte, key string) bool {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	settings, ok := doc["settings"]
+	if !ok {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(settings, &fields); err != nil {
+		return false
+	}
+	_, ok = fields[key]
+	return ok
 }
 
 // normalize fills defaults for records written by older builds.

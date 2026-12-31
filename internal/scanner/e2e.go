@@ -102,17 +102,20 @@ func RunE2E(ctx context.Context, o E2EOptions, onResult func(E2EOutcome)) []E2EO
 	return out
 }
 
+// normalizeResolver turns one resolver entry into an address the tunnel can
+// use.
+//
+// The entries reach this point in several shapes: what a person typed
+// ("8.8.8.8"), what a profile holds ("8.8.8.8:53:0", with the authoritative
+// flag) and the bare IPv6 form. The old version split on the colons and built
+// "8.8.8.8:53:0:53" out of the second one, so every end-to-end test failed on
+// a resolver that was perfectly fine.
 func normalizeResolver(s string) string {
 	s = trim(s)
 	if s == "" {
 		return ""
 	}
-	if _, _, err := net.SplitHostPort(s); err != nil {
-		// JoinHostPort rather than concatenation: for an IPv6 literal the colon is
-		// part of the address, and "2001:4860::8888" + ":53" is not a valid target.
-		return net.JoinHostPort(s, "53")
-	}
-	return s
+	return resolverAddr(s, "53")
 }
 
 func trim(s string) string {

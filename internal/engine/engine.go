@@ -318,6 +318,7 @@ func (e *Engine) attempt(ctx context.Context, p *model.Profile) error {
 	e.teardown()
 	settings := e.snapshot()
 	cfg, host, socksPort, httpPort := e.listenConfig(p, settings)
+	gen := e.generation()
 
 	exit, err := tunnel.Build(p, cfg)
 	if err != nil {
@@ -380,7 +381,31 @@ func (e *Engine) attempt(ctx context.Context, p *model.Profile) error {
 		e.mu.Unlock()
 	}
 
+	// The tunnel library reports success as soon as the session is started, and
+	// that happens before a single packet has travelled. Calling that
+	// "connected" is a lie: the proxy listens and every request through it
+	// fails. So the tunnel is asked to carry one real connection first.
+	//
+	// A profile that only encrypts DNS has no TCP path to test, so it is left
+	// alone: there is nothing to carry the probe.
+	if settings.VerifyTunnel && tunnel.CarriesTCP(exit) {
+		if err := verifyTunnel(ctx, exit); err != nil {
+			e.teardown()
+			return fmt.Errorf("the tunnel did not carry any traffic: %w "+
+				"(turn off \"Verify the tunnel\" in the settings if the exit only carries DNS)", err)
+		}
+	}
+
 	e.mu.Lock()
+	// A newer connect or a disconnect happened while this attempt was being
+	// built. Publishing "connected" now would resurrect a session the user has
+	// already ended, so this attempt gives up instead.
+	if e.gen != gen {
+		e.mu.Unlock()
+		_ = socks.Close()
+		_ = exit.Close()
+		return errors.New("the session was superseded")
+	}
 	e.state = StateConnected
 	e.status.LastError = ""
 	blockSleep := e.settings.KeepAwake
@@ -414,6 +439,62 @@ func (e *Engine) attempt(ctx context.Context, p *model.Profile) error {
 			}
 		}
 	}
+}
+
+// generation returns the current attempt counter, which changes whenever a
+// session is started or ended.
+func (e *Engine) generation() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.gen
+}
+
+// probeTargets are the addresses the tunnel is asked to reach before the
+// session is called connected. They are public DNS servers, so an exit that
+// allows DNS - the whole point of a DNS tunnel - allows them. A couple of
+// HTTPS ports are in the list too, for an exit that only forwards web traffic.
+var probeTargets = []string{
+	"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53", "8.8.4.4:53",
+	"1.1.1.1:443", "9.9.9.9:443",
+}
+
+// verifyTunnel asks the tunnel to carry one connection. A tunnel that cannot
+// do that is not connected, whatever the library says about it.
+//
+// The check keeps trying for a while: a DNS tunnel needs a moment to bring
+// its session up, and the first attempt is often made before the session is
+// ready. It gives up after a minute rather than sitting there forever.
+//
+// This sends one connection to a public DNS server through the exit, which
+// tells that server the address of the exit. Nothing else is sent, and the
+// check can be turned off in the settings.
+func verifyTunnel(ctx context.Context, exit tunnel.Exit) error {
+	deadline := time.Now().Add(60 * time.Second)
+	var last error
+	for time.Now().Before(deadline) {
+		for _, target := range probeTargets {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			conn, err := exit.DialContext(probeCtx, "tcp", target)
+			cancel()
+			if err == nil {
+				_ = conn.Close()
+				return nil
+			}
+			last = err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+	if last == nil {
+		last = errors.New("no probe target could be reached")
+	}
+	return last
 }
 
 // listenConfig resolves the effective bind address and ports for a profile.
@@ -513,6 +594,11 @@ func (e *Engine) teardown() {
 }
 
 // Disconnect stops the session and clears the state.
+//
+// It returns at once. The listeners are closed right away, so the local proxy
+// port is free immediately, and the sessions are left to wind down in the
+// background: waiting for them here froze the whole interface for as long as
+// the tunnel took to close, which is what "disconnecting is slow" meant.
 func (e *Engine) Disconnect() {
 	e.mu.Lock()
 	runtimes := make([]*profileRuntime, 0, len(e.watchers))
@@ -520,17 +606,11 @@ func (e *Engine) Disconnect() {
 		runtimes = append(runtimes, rt)
 	}
 	e.watchers = map[string]*profileRuntime{}
+	e.gen++ // any attempt still being built must not claim to be connected
 	e.mu.Unlock()
 
 	for _, rt := range runtimes {
 		rt.cancel()
-	}
-	for _, rt := range runtimes {
-		select {
-		case <-rt.done:
-		case <-time.After(8 * time.Second):
-			e.log.Warnf("a session did not stop within 8s")
-		}
 	}
 	e.teardown()
 	e.counters.Reset()
@@ -541,6 +621,16 @@ func (e *Engine) Disconnect() {
 	e.mu.Unlock()
 	e.log.Infof("disconnected")
 	e.publish()
+
+	go func() {
+		for _, rt := range runtimes {
+			select {
+			case <-rt.done:
+			case <-time.After(8 * time.Second):
+				e.log.Warnf("a session did not stop within 8s")
+			}
+		}
+	}()
 }
 
 // Retry tears the current attempt down and lets the session loop rebuild it.

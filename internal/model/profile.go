@@ -152,6 +152,98 @@ func (r Resolver) Wire() string {
 	return fmt.Sprintf("%s:%d:%s", host, port, auth)
 }
 
+// Display writes the resolver the way a person would type it: the port only
+// when it is not the default one and the authoritative flag only when it is
+// set. The canonical wire form ends every entry in ":53:0", which says
+// nothing and made the resolver box unreadable.
+//
+// An IPv6 host is bracketed, and that is what keeps a list of them readable:
+// without the brackets the colons of the address would swallow the entry that
+// follows it.
+func (r Resolver) Display() string {
+	host := strings.TrimSpace(r.Host)
+	if host == "" {
+		return ""
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	port := r.Port
+	if port == 0 {
+		port = 53
+	}
+	if r.Authoritative {
+		return fmt.Sprintf("%s:%d:1", host, port)
+	}
+	if port == 53 {
+		return host
+	}
+	return fmt.Sprintf("%s:%d", host, port)
+}
+
+// DisplayResolvers renders a list of resolvers the way the interface shows it.
+func DisplayResolvers(rs []Resolver) string {
+	parts := make([]string, 0, len(rs))
+	for _, r := range rs {
+		if s := r.Display(); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// ParseResolverEntry reads one resolver entry: the host, the port it names
+// and the authoritative flag.
+//
+// The second result reports whether the entry named a port at all, which
+// matters: an entry without a port means the transport default, which is 853
+// for DNS over TLS and not 53.
+func ParseResolverEntry(part string) (Resolver, bool) {
+	host, rest := splitResolverHost(strings.TrimSpace(part))
+	r := Resolver{Host: strings.TrimSpace(host)}
+	if len(rest) > 0 {
+		if p, err := strconv.Atoi(strings.TrimSpace(rest[0])); err == nil {
+			r.Port = p
+		}
+	}
+	if len(rest) > 1 {
+		r.Authoritative = strings.TrimSpace(rest[1]) == "1"
+	}
+	return r, len(rest) > 0
+}
+
+// ParseResolverList reads a free-form list of resolvers: one per line, or
+// separated by commas, spaces or semicolons. Blank entries and "#" comments
+// are skipped.
+//
+// This is what the interface reads: a person types "8.8.8.8" and gets back
+// one resolver, not three.
+func ParseResolverList(text string) []Resolver {
+	var out []Resolver
+	for _, line := range strings.Split(text, "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		for _, chunk := range strings.FieldsFunc(line, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == '\r' || r == ';'
+		}) {
+			chunk = strings.TrimSpace(chunk)
+			if chunk == "" {
+				continue
+			}
+			r, _ := ParseResolverEntry(chunk)
+			if r.Host == "" {
+				continue
+			}
+			if r.Port == 0 {
+				r.Port = 53
+			}
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // ParseResolvers reads the "host:port:auth,host:port:auth" form. The port and
 // the authoritative flag are optional.
 func ParseResolvers(s string) []Resolver {
@@ -164,16 +256,7 @@ func ParseResolvers(s string) []Resolver {
 		if part == "" {
 			continue
 		}
-		host, rest := splitResolverHost(part)
-		r := Resolver{Host: strings.TrimSpace(host)}
-		if len(rest) > 0 {
-			if p, err := strconv.Atoi(strings.TrimSpace(rest[0])); err == nil {
-				r.Port = p
-			}
-		}
-		if len(rest) > 1 {
-			r.Authoritative = strings.TrimSpace(rest[1]) == "1"
-		}
+		r, _ := ParseResolverEntry(part)
 		if r.Host == "" {
 			continue
 		}
@@ -240,7 +323,7 @@ func (s Settings) PoolResolvers() []Resolver {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		out = append(out, ParseResolvers(line)...)
+		out = append(out, ParseResolverList(line)...)
 	}
 	return out
 }

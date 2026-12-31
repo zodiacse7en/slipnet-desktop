@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/zodiacse7en/slipnet-desktop/internal/dnsx"
 	"github.com/zodiacse7en/slipnet-desktop/internal/logx"
+	"github.com/zodiacse7en/slipnet-desktop/internal/model"
 )
 
 //go:embed resolvers.txt
@@ -153,23 +155,45 @@ func (s *Scanner) Cancelled() bool { return s.done.Load() }
 
 // serverFor builds the transport for one resolver.
 func (s *Scanner) serverFor(resolver string) *dnsx.Server {
-	// The default port is added only when the entry carries none. Testing that
-	// with net.SplitHostPort rather than "contains a colon" is what lets a bare
-	// IPv6 resolver get a port at all: it is full of colons already.
-	addr := resolver
-	if _, _, err := net.SplitHostPort(addr); err != nil {
-		def := "53"
-		if s.opts.Transport == "dot" || s.opts.Transport == "tls" {
-			def = "853"
-		}
-		addr = net.JoinHostPort(addr, def)
+	def := "53"
+	if s.opts.Transport == "dot" || s.opts.Transport == "tls" {
+		def = "853"
 	}
 	return &dnsx.Server{
-		Addr:      addr,
+		Addr:      resolverAddr(resolver, def),
 		Transport: s.opts.Transport,
 		DoHURL:    s.opts.DoHURL,
 		Timeout:   s.opts.Timeout,
 	}
+}
+
+// resolverAddr turns one resolver entry into an address the dialer can use.
+//
+// The entries reach the scanner in several shapes: what a person typed
+// ("8.8.8.8"), what the profile holds ("8.8.8.8:53:0", with the
+// authoritative flag) and the bare IPv6 form ("2001:4860:4860::8888").
+// Handing the second one straight to the dialer produced "8.8.8.8:53:0:53",
+// because the flag is not part of an address - every probe failed and the
+// scan came back empty, which is what the resolver box looked like.
+//
+// The default port is used only for an entry that names no port at all.
+func resolverAddr(entry, defaultPort string) string {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		return ""
+	}
+	if strings.Contains(entry, "://") {
+		return entry
+	}
+	r, hasPort := model.ParseResolverEntry(entry)
+	if r.Host == "" {
+		return entry
+	}
+	port := defaultPort
+	if hasPort && r.Port > 0 {
+		port = strconv.Itoa(r.Port)
+	}
+	return net.JoinHostPort(r.Host, port)
 }
 
 // Run probes every resolver and returns the results sorted best first. onResult

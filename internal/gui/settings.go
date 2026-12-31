@@ -125,6 +125,11 @@ func newSettingsPage(a *App) *settingsPage {
 	trayCheck.OnChanged = func(on bool) {
 		mutate(func(x *model.Settings) { x.MinimizeToTray = on })
 	}
+	verifyCheck := widget.NewCheck("", nil)
+	verifyCheck.Checked = st.VerifyTunnel
+	verifyCheck.OnChanged = func(on bool) {
+		mutate(func(x *model.Settings) { x.VerifyTunnel = on })
+	}
 	resolverEntry := widget.NewEntry()
 	resolverEntry.SetText(st.DefaultResolver)
 	resolverEntry.SetPlaceHolder("1.1.1.1")
@@ -162,6 +167,7 @@ func newSettingsPage(a *App) *settingsPage {
 		row(pal, tr("settings.autoconnect"), autoSel),
 		row(pal, tr("settings.start_min"), minCheck),
 		row(pal, tr("settings.tray"), trayCheck),
+		row(pal, tr("settings.verify"), verifyCheck),
 	))
 
 	proxyPanel := newPanel(pal, container.NewVBox(

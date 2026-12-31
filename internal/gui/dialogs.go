@@ -1,9 +1,9 @@
 package gui
 
 import (
-	"bytes"
 	"fmt"
-	"image/png"
+	"image"
+	"image/color"
 	"io"
 	"runtime"
 	"strings"
@@ -15,7 +15,6 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/qr"
 
 	"github.com/zodiacse7en/slipnet-desktop/internal/logx"
@@ -97,40 +96,101 @@ func (a *App) exportDialog() {
 }
 
 // qrDialog renders the profile config as a QR code, matching the Android share
-// sheet. Long configs use a high error-correction level only if they still fit.
+// sheet. The config is also shown as text, so a phone that refuses to scan
+// the picture can still be handed the link by hand.
 func (a *App) qrDialog(p *model.Profile) {
 	pal := a.palette()
 	uri := model.URI(p)
-	img, err := qrImage(uri, 420)
+	img, err := qrImage(uri, qrDisplaySize)
 	if err != nil {
 		dialog.ShowInformation(tr("profiles.qr"),
 			fmt.Sprintf("The config is %d characters, which is too long for a QR code:\n\n%v", len(uri), err), a.win)
 		return
 	}
-	img.Resize(fyne.NewSize(360, 360))
 	info := canvas.NewText(fmt.Sprintf("%s · %d characters", p.Name, len(uri)), pal.TextMuted)
 	info.TextSize = 12
-	content := container.NewVBox(container.NewCenter(img), container.NewPadded(info))
+	link := widget.NewMultiLineEntry()
+	link.SetMinRowsVisible(2)
+	link.SetText(uri)
+	link.Disable()
+	copyBtn := widget.NewButtonWithIcon(tr("common.copy"), theme.ContentCopyIcon(), func() {
+		a.clipboardCopy(uri)
+	})
+	content := container.NewVBox(
+		container.NewCenter(img),
+		container.NewPadded(info),
+		container.NewPadded(link),
+		container.NewPadded(container.NewHBox(container.NewPadded(copyBtn))),
+	)
 	d := dialog.NewCustom(tr("profiles.qr"), tr("common.close"), container.NewPadded(content), a.win)
-	d.Resize(fyne.NewSize(430, 470))
+	// The dialog is sized to the code, so the picture is never cut off.
+	m := img.MinSize()
+	d.Resize(fyne.NewSize(m.Width+90, m.Height+250))
 	d.Show()
 }
 
-// qrImage encodes text into a PNG-backed fyne image.
+// qrDisplaySize is the width and height the QR code is drawn at, in pixels.
+const qrDisplaySize = 320
+
+// qrImage encodes text into a QR code and returns it as a fyne image.
+//
+// Two things here are not optional. The code is drawn module by module with
+// four modules of white margin around it, because a phone scanner refuses a
+// code that touches the edge of the picture. And the returned image is given
+// an explicit minimum size: a fyne image that is not told how big it is
+// claims to be one pixel wide, and the layout that centres it then squeezes
+// the whole code into that single pixel - which is why the share dialog used
+// to show a dot instead of a QR code.
 func qrImage(text string, size int) (*canvas.Image, error) {
 	code, err := qr.Encode(text, qr.L, qr.Auto)
 	if err != nil {
 		return nil, err
 	}
-	code, err = barcode.Scale(code, size, size)
-	if err != nil {
-		return nil, err
+	modules := code.Bounds().Dx()
+	if modules <= 0 {
+		return nil, fmt.Errorf("the QR code came out empty")
 	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, code); err != nil {
-		return nil, err
+	const quiet = 4 // the margin the specification asks for, in modules
+	total := modules + 2*quiet
+	scale := size / total
+	if scale < 2 {
+		// Below two pixels per module a phone cannot tell the modules apart.
+		scale = 2
 	}
-	return canvas.NewImageFromResource(fyne.NewStaticResource("qr.png", buf.Bytes())), nil
+	dim := total * scale
+
+	pix := image.NewGray(image.Rect(0, 0, dim, dim))
+	for i := range pix.Pix {
+		pix.Pix[i] = 0xff // white
+	}
+	for y := 0; y < modules; y++ {
+		for x := 0; x < modules; x++ {
+			if !darkModule(code.At(x, y)) {
+				continue
+			}
+			ox := (x + quiet) * scale
+			oy := (y + quiet) * scale
+			for dy := 0; dy < scale; dy++ {
+				row := (oy+dy)*pix.Stride + ox
+				for dx := 0; dx < scale; dx++ {
+					pix.Pix[row+dx] = 0x00
+				}
+			}
+		}
+	}
+
+	res := canvas.NewImageFromImage(pix)
+	res.FillMode = canvas.ImageFillContain
+	res.ScaleMode = canvas.ImageScalePixels
+	res.SetMinSize(fyne.NewSize(float32(dim), float32(dim)))
+	res.Resize(fyne.NewSize(float32(dim), float32(dim)))
+	return res, nil
+}
+
+// darkModule reports whether a module of the QR code is one of the dark ones.
+func darkModule(c color.Color) bool {
+	r, g, b, _ := c.RGBA()
+	return r < 0x8000 && g < 0x8000 && b < 0x8000
 }
 
 // aboutDialog describes the build and links the upstream project.

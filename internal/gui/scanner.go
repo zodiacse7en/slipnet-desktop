@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -48,6 +49,10 @@ type scannerPage struct {
 	mu    sync.Mutex
 	rows  []scanner.Result
 	marks map[string]scanner.E2EOutcome
+	// dirty marks the table as needing a repaint. A scan produces a result
+	// every few milliseconds and each one used to trigger a full table
+	// relayout, which kept the interface busy repainting instead of scanning.
+	dirty atomic.Bool
 
 	cancel context.CancelFunc
 	running bool
@@ -86,7 +91,7 @@ func newScannerPage(a *App) *scannerPage {
 		}
 		s.domain.SetText(p.Domain)
 		s.dohURL.SetText(p.DoHURL)
-		s.resolverTx.SetText(model.RenderResolvers(p.Resolvers))
+		s.resolverTx.SetText(model.DisplayResolvers(p.Resolvers))
 		if p.DNSTransport != "" {
 			s.transport.SetSelected(strings.ToUpper(p.DNSTransport))
 		}
@@ -232,7 +237,7 @@ func (s *scannerPage) setProfile(id string) {
 	s.profileSel.SetSelected(p.Name)
 	s.domain.SetText(p.Domain)
 	s.dohURL.SetText(p.DoHURL)
-	s.resolverTx.SetText(model.RenderResolvers(p.Resolvers))
+	s.resolverTx.SetText(model.DisplayResolvers(p.Resolvers))
 	if p.DNSTransport != "" {
 		s.transport.SetSelected(strings.ToUpper(p.DNSTransport))
 	}
@@ -297,28 +302,52 @@ func (s *scannerPage) start() {
 	}
 	started := time.Now()
 
+	// The table is repainted on a timer rather than once per result. A scan
+	// hands over a result every few milliseconds and a full table relayout for
+	// each of them is what made the interface crawl while a scan ran.
+	stopPainter := make(chan struct{})
+	var painter sync.WaitGroup
+	painter.Add(1)
+	go func() {
+		defer painter.Done()
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPainter:
+				return
+			case <-ticker.C:
+			}
+			if !s.dirty.Swap(false) {
+				continue
+			}
+			fyne.Do(func() {
+				s.progress.SetValue(float64(len(s.snapshot())) / float64(len(resolvers)))
+				s.table.Refresh()
+			})
+		}
+	}()
+
 	go func() {
 		defer func() {
+			close(stopPainter)
+			painter.Wait()
 			fyne.Do(func() {
 				s.setRunning(false)
 				s.progress.Hide()
 				s.statusTx.Text = fmt.Sprintf("%s — %d %s", tr("scanner.done"), len(s.snapshot()), tr("scanner.results"))
 				s.statusTx.Refresh()
+				s.table.Refresh()
 				s.app.bus.Logf(logx.LevelInfo, "scanner", "scan finished in %s", time.Since(started).Round(time.Second))
 			})
 		}()
 
 		sc := scanner.New(opts, s.app.bus.Logger("scanner"))
-		done := 0
 		results := sc.Run(ctx, func(r scanner.Result) {
 			s.mu.Lock()
 			s.rows = append(s.rows, r)
 			s.mu.Unlock()
-			done++
-			fyne.Do(func() {
-				s.progress.SetValue(float64(done) / float64(len(resolvers)))
-				s.table.Refresh()
-			})
+			s.dirty.Store(true)
 		})
 		if ctx.Err() != nil {
 			return
@@ -388,12 +417,27 @@ func (s *scannerPage) snapshot() []scanner.Result {
 	return append([]scanner.Result(nil), s.rows...)
 }
 
-// applyBest writes the strongest resolvers back into the selected profile.
+// displayLines renders resolvers one per line, the way the pool box is written.
+func displayLines(rs []model.Resolver) []string {
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		if s := r.Display(); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // poolLines returns the stored pool, falling back to the built-in list the first
 // time so the box is never empty for no reason.
 func (s *scannerPage) poolLines() []string {
 	if st := s.app.store.Settings(); len(st.ResolverPool) > 0 {
-		return st.ResolverPool
+		// Shown the way a person writes them. A pool saved by an older build
+		// still carries the ":53:0" tail on every entry, and that is what made
+		// the list look broken.
+		if lines := displayLines(model.ParseResolverList(strings.Join(st.ResolverPool, "\n"))); len(lines) > 0 {
+			return lines
+		}
 	}
 	return scanner.BuiltIn()
 }
@@ -406,15 +450,16 @@ func (s *scannerPage) savePool() {
 		s.app.errorDialog(fmt.Errorf("the pool is empty"))
 		return
 	}
-	// Canonicalise through the codec: ports filled in, IPv6 hosts bracketed, so
-	// what is stored reads back identically instead of depending on how it was
-	// typed. RenderResolvers joins with commas, and no wire form contains one.
-	rs := model.ParseResolvers(strings.Join(lines, ","))
+	// Stored the way a person writes them: "8.8.8.8", "8.8.8.8:5353",
+	// "[2001:db8::1]". The canonical wire form ends every entry in ":53:0",
+	// which says nothing, and the brackets are what keep an IPv6 address from
+	// swallowing the entry after it.
+	rs := model.ParseResolverList(strings.Join(lines, "\n"))
 	if len(rs) == 0 {
 		s.app.errorDialog(fmt.Errorf("none of those lines name a resolver"))
 		return
 	}
-	canonical := strings.Split(model.RenderResolvers(rs), ",")
+	canonical := displayLines(rs)
 	st := s.app.store.Settings()
 	st.ResolverPool = canonical
 	s.app.store.SetSettings(st)
@@ -456,12 +501,12 @@ func (s *scannerPage) bestToPool() {
 		return
 	}
 	merged := scanner.ParseList(strings.Join(append(s.poolLines(), best...), "\n"))
-	rs := model.ParseResolvers(strings.Join(merged, ","))
+	rs := model.ParseResolverList(strings.Join(merged, "\n"))
 	if len(rs) == 0 {
 		s.app.errorDialog(fmt.Errorf("none of those lines name a resolver"))
 		return
 	}
-	canonical := strings.Split(model.RenderResolvers(rs), ",")
+	canonical := displayLines(rs)
 	st := s.app.store.Settings()
 	st.ResolverPool = canonical
 	s.app.store.SetSettings(st)
@@ -469,6 +514,7 @@ func (s *scannerPage) bestToPool() {
 	s.app.bus.Logf(logx.LevelInfo, "scanner", "pool now holds %d resolvers", len(merged))
 }
 
+// applyBest writes the strongest resolvers back into the selected profile.
 func (s *scannerPage) applyBest() {
 	rows := s.snapshot()
 	if len(rows) == 0 {
@@ -535,8 +581,14 @@ func candidates(rows []scanner.Result, e2e bool) []string {
 		if r.Score < 3 {
 			continue
 		}
-		host, _, _ := strings.Cut(r.Resolver, ":")
-		out = append(out, host)
+		// The host is taken with the resolver parser rather than by cutting
+		// at the first colon: an IPv6 resolver is nothing but colons, and the
+		// cut turned "2001:4860::8888" into "2001".
+		entry, _ := model.ParseResolverEntry(r.Resolver)
+		if entry.Host == "" {
+			continue
+		}
+		out = append(out, entry.Host)
 		if len(out) >= 24 {
 			break
 		}
@@ -555,9 +607,9 @@ func better(a, b scanner.Result) bool {
 }
 
 func sameHost(a, b string) bool {
-	ha, _, _ := strings.Cut(a, ":")
-	hb, _, _ := strings.Cut(b, ":")
-	return ha == hb
+	ea, _ := model.ParseResolverEntry(a)
+	eb, _ := model.ParseResolverEntry(b)
+	return ea.Host == eb.Host
 }
 
 func e2eLabel(r scanner.Result, mark scanner.E2EOutcome) string {

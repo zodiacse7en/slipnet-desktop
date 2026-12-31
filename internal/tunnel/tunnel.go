@@ -34,6 +34,17 @@ type Exit interface {
 	Close() error
 }
 
+// CarriesTCP reports whether an exit can carry a TCP connection.
+//
+// A profile that only encrypts DNS has no TCP path, so the engine cannot ask
+// it to reach anything and must not pretend the check failed.
+func CarriesTCP(e Exit) bool {
+	if c, ok := e.(interface{ CarriesTCP() bool }); ok {
+		return c.CarriesTCP()
+	}
+	return true
+}
+
 // Config carries the runtime knobs the engine passes down.
 type Config struct {
 	Log      *logx.Logger
@@ -192,6 +203,9 @@ type dnsExit struct {
 func (e *dnsExit) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	return e.inner.DialContext(ctx, network, addr)
 }
+
+// CarriesTCP reports whether this exit can carry a TCP connection.
+func (e *dnsExit) CarriesTCP() bool { return CarriesTCP(e.inner) }
 
 func (e *dnsExit) Description() string { return e.kind + " → " + e.endpoint }
 
@@ -406,6 +420,9 @@ func (e *proxyExit) DialContext(ctx context.Context, network, addr string) (net.
 	return proxy.SocksDial(ctx, e.addr, e.user, e.pass, addr)
 }
 func (e *proxyExit) Description() string { return e.label + " " + e.addr }
+
+// CarriesTCP reports whether this exit can carry a TCP connection.
+func (e *proxyExit) CarriesTCP() bool { return true }
 // Err always returns nil: an upstream SOCKS5 proxy has no background signal.
 func (e *proxyExit) Err() error { return nil }
 
@@ -432,6 +449,9 @@ func (e *sshExit) DialContext(ctx context.Context, network, addr string) (net.Co
 }
 
 func (e *sshExit) Description() string { return e.label }
+
+// CarriesTCP reports whether this exit can carry a TCP connection.
+func (e *sshExit) CarriesTCP() bool { return true }
 
 // Err returns the first SSH keepalive failure, if any.
 func (e *sshExit) Err() error { return e.client.Err() }
@@ -522,6 +542,10 @@ func (e *dohExit) DialContext(context.Context, string, string) (net.Conn, error)
 	return nil, errors.New("this profile encrypts DNS only; point your system DNS at the address shown in the status card")
 }
 func (e *dohExit) Description() string { return "doh " + e.url + " (DNS only)" }
+
+// CarriesTCP reports whether this exit can carry a TCP connection. A profile
+// that only encrypts DNS cannot, so there is nothing for the engine to test.
+func (e *dohExit) CarriesTCP() bool { return false }
 func (e *dohExit) DNSAddress() string  { return e.srv.Addr() }
 func (e *dohExit) Close() error        { return e.srv.Close() }
 
