@@ -132,6 +132,24 @@ jobs:
           esac
           test "$rc" -eq 0 || exit "$rc"
           ls -l dist
+      - name: Check the version the binary reports
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          # The Linux binary runs here, so its version can be read directly.
+          # A binary that reports "dev" cannot be told apart from a local
+          # build, and a report about it says nothing about which build it was.
+          if [ "${{ matrix.name }}" = "linux-amd64" ]; then
+            got=$(./dist/slipnet-desktop-linux-amd64 -version)
+            echo "binary reports: $got"
+            case "$got" in
+              *"$ver"*) ;;
+              *)
+                echo "::error::the binary reports '$got' but the tag says '$ver'"
+                exit 1
+                ;;
+            esac
+          fi
       - name: Check the Windows binary
         if: matrix.name == 'windows-amd64'
         run: |
