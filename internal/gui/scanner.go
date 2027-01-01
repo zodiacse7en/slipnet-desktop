@@ -31,20 +31,20 @@ type scannerPage struct {
 
 	root fyne.CanvasObject
 
-	profileSel *widget.Select
-	domain     *widget.Entry
-	transport  *widget.Select
-	dohURL     *widget.Entry
-	dohRow     *fyne.Container
-	resolverTx *widget.Entry
-	poolTx     *widget.Entry
+	profileSel  *widget.Select
+	domain      *widget.Entry
+	transport   *widget.Select
+	dohURL      *widget.Entry
+	dohRow      *fyne.Container
+	resolverTx  *widget.Entry
+	poolTx      *widget.Entry
 	concurrency *widget.Entry
-	e2eCheck   *widget.Check
+	e2eCheck    *widget.Check
 
-	sortSel   *widget.Select
-	filterTx  *widget.Entry
-	scoreSel  *widget.Select
-	selCount  *canvas.Text
+	sortSel  *widget.Select
+	filterTx *widget.Entry
+	scoreSel *widget.Select
+	selCount *canvas.Text
 
 	startBtn *widget.Button
 	stopBtn  *widget.Button
@@ -65,7 +65,7 @@ type scannerPage struct {
 	// relayout, which kept the interface busy repainting instead of scanning.
 	dirty atomic.Bool
 
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
 	running bool
 }
 
@@ -129,17 +129,20 @@ func newScannerPage(a *App) *scannerPage {
 
 	// The results can be put in order and narrowed down, and the rows can be
 	// ticked to pick the good ones.
+	//
+	// The three controls are made before any of them is given its value:
+	// giving a select its value fires its callback, and the callback reads
+	// the other two. A select that was given its value while its neighbour
+	// was still missing took the whole window down.
 	s.sortSel = widget.NewSelect([]string{"Score", "Latency", "Resolver", "E2E"}, func(string) {
 		s.rebuildView()
 	})
-	s.sortSel.SetSelected("Score")
 	s.filterTx = widget.NewEntry()
 	s.filterTx.SetPlaceHolder("8.8.")
 	s.filterTx.OnChanged = func(string) { s.rebuildView() }
 	s.scoreSel = widget.NewSelect([]string{"All", "1+", "2+", "3+", "4+", "5+", "6/6"}, func(string) {
 		s.rebuildView()
 	})
-	s.scoreSel.SetSelected("All")
 	s.selCount = subtitle(pal, "")
 
 	s.startBtn = widget.NewButtonWithIcon(tr("scanner.start"), theme.MediaPlayIcon(), s.start)
@@ -312,6 +315,11 @@ func newScannerPage(a *App) *scannerPage {
 
 	s.root = container.NewBorder(header, container.NewPadded(s.progress), nil, nil,
 		container.NewVScroll(container.NewPadded(container.NewVBox(options, poolPanel, results))))
+	// The selects are given their values once everything they read exists.
+	// Giving a select its value fires its callback, and the callback repaints
+	// the table - which was not there yet while the page was being built.
+	s.sortSel.SetSelected("Score")
+	s.scoreSel.SetSelected("All")
 	s.updateTransportFields()
 	return s
 }
