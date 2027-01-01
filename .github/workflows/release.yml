@@ -44,7 +44,7 @@ jobs:
           esac
           mkdir -p dist
           CGO_ENABLED=1 GOOS=darwin GOARCH="${goarch}" \
-            go build -trimpath -ldflags "-s -w" \
+            go build -trimpath -ldflags "-s -w -X github.com/zodiacse7en/slipnet-desktop/internal/gui.Version=${GITHUB_REF_NAME#v}" \
             -o "dist/slipnet-desktop-macos-${goarch}" ./cmd/slipnet-desktop
           ls -l dist
           file "dist/slipnet-desktop-macos-${goarch}"
@@ -114,16 +114,21 @@ jobs:
           bin=slipnet-desktop-${{ matrix.name }}
           mkdir -p dist
           rc=0
+          # The version the program shows in its window and in -version comes
+          # from the tag, not from a constant: a binary that reports "dev" when
+          # it is the release of a tag cannot be told apart from a local build.
+          ver="${GITHUB_REF_NAME#v}"
           case "${{ matrix.name }}" in
             windows-amd64)
               # -extldflags=-static bundles libwinpthread/libgcc into the exe;
               # without it the build aborts on a clean Windows machine with a
               # "libwinpthread-1.dll was not found" error.
               GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
-                go build -ldflags "-s -w -H windowsgui -extldflags=-static" \
+                go build -ldflags "-s -w -H windowsgui -extldflags=-static -X github.com/zodiacse7en/slipnet-desktop/internal/gui.Version=$ver" \
                 -o "dist/$bin.exe" ./cmd/slipnet-desktop 2>&1 | tee build.log || rc=$? ;;
             *)
-              go build -o "dist/$bin" ./cmd/slipnet-desktop 2>&1 | tee build.log || rc=$? ;;
+              go build -ldflags "-X github.com/zodiacse7en/slipnet-desktop/internal/gui.Version=$ver" \
+                -o "dist/$bin" ./cmd/slipnet-desktop 2>&1 | tee build.log || rc=$? ;;
           esac
           test "$rc" -eq 0 || exit "$rc"
           ls -l dist
@@ -264,7 +269,11 @@ jobs:
           files: dist/*
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: true
+          # A prerelease is a test build: it must not take the "latest" badge
+          # away from the release that people are actually told to install.
+          # GitHub only accepts the string "true" here, so the choice is made
+          # with a conditional rather than with a boolean.
+          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
           overwrite_files: true
           fail_on_unmatched_files: true
           generate_release_notes: true
