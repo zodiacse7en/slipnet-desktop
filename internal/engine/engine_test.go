@@ -109,11 +109,16 @@ func TestUnimplementedTunnelGivesUp(t *testing.T) {
 	p.DNSTTPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	p.Resolvers = []model.Resolver{{Host: "127.0.0.1", Port: 53}}
 
-	err := e.attempt(t.Context(), p)
+	err := e.attempt(t.Context(), newRuntime(), p)
 	var unsup tunnel.ErrUnsupported
 	if !errors.As(err, &unsup) {
 		t.Fatalf("attempt() = %v, want ErrUnsupported", err)
 	}
+}
+
+// newRuntime builds the session bookkeeping an attempt needs.
+func newRuntime() *profileRuntime {
+	return &profileRuntime{cancel: func() {}, done: make(chan struct{}), retry: make(chan struct{}, 1)}
 }
 
 func TestSubscribeReceivesStatusUpdates(t *testing.T) {
@@ -206,6 +211,191 @@ func TestDisconnectDoesNotWaitForTheSession(t *testing.T) {
 	e.mu.Unlock()
 	if left != 0 {
 		t.Errorf("%d sessions are still registered", left)
+	}
+}
+
+// TestRetryStartsANewAttempt covers the "Retry now" button: it has to build
+// a fresh tunnel straight away instead of only tearing the old one down.
+func TestRetryStartsANewAttempt(t *testing.T) {
+	e := newTestEngine(t)
+
+	built := make(chan struct{}, 4)
+	release := make(chan struct{})
+	e.attemptFn = func(ctx context.Context, rt *profileRuntime, p *model.Profile) error {
+		built <- struct{}{}
+		select {
+		case <-rt.retry:
+			return errRetryRequested
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	p := model.NewProfile(model.TunnelDNSTT)
+	p.Domain = "t.example.org"
+	p.DNSTTPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	p.Resolvers = []model.Resolver{{Host: "127.0.0.1", Port: 53}}
+	if err := e.ConnectProfile(p); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer close(release)
+
+	select {
+	case <-built:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the first attempt never started")
+	}
+
+	e.Retry()
+
+	select {
+	case <-built:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the retry did not start a new attempt")
+	}
+}
+
+// TestRetryKeepsTheSessionUsable covers the other half of the retry: the
+// session must not be left in a state where a new connect is refused. The
+// button used to call Retry and then Connect, and the second call was turned
+// away with "a tunnel is already running" while the tunnel was working.
+func TestRetryKeepsTheSessionUsable(t *testing.T) {
+	e := newTestEngine(t)
+
+	release := make(chan struct{})
+	e.attemptFn = func(ctx context.Context, rt *profileRuntime, p *model.Profile) error {
+		select {
+		case <-rt.retry:
+			return errRetryRequested
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	p := model.NewProfile(model.TunnelDNSTT)
+	p.Domain = "t.example.org"
+	p.DNSTTPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	p.Resolvers = []model.Resolver{{Host: "127.0.0.1", Port: 53}}
+	if err := e.ConnectProfile(p); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer close(release)
+
+	// The engine reports the session as running, so a second connect must be
+	// refused - that is what made the retry button fail.
+	if err := e.ConnectProfile(p); !errors.Is(err, ErrBusy) {
+		t.Fatalf("a second connect returned %v, want ErrBusy", err)
+	}
+
+	e.Retry()
+	// The session is still the one that owns the profile, so the profile is
+	// not handed to a second one.
+	e.mu.RLock()
+	sessions := len(e.watchers)
+	e.mu.RUnlock()
+	if sessions != 1 {
+		t.Errorf("%d sessions are running, want 1", sessions)
+	}
+}
+
+// TestRetryWithoutASessionDoesNothing covers the retry on an idle engine: it
+// must not start a tunnel on its own.
+func TestRetryWithoutASessionDoesNothing(t *testing.T) {
+	e := newTestEngine(t)
+	e.Retry()
+	if st := e.Status(); st.State != StateDisconnected {
+		t.Errorf("state = %q, want %q", st.State, StateDisconnected)
+	}
+}
+
+// TestAnOldSessionDoesNotCloseTheNewerOne covers the ownership rule: a
+// session that is winding down must only release what it built. Closing the
+// engine's current resources instead would tear down the tunnel of the
+// session that has already taken over.
+func TestAnOldSessionDoesNotCloseTheNewerOne(t *testing.T) {
+	e := newTestEngine(t)
+
+	old := newRuntime()
+	recent := newRuntime()
+
+	oldRes := newResources(e.log)
+	recentRes := newResources(e.log)
+	old.setResources(oldRes)
+	recent.setResources(recentRes)
+
+	e.mu.Lock()
+	e.statusRes = recentRes
+	e.status.ProxyAddr = "127.0.0.1:10880"
+	e.mu.Unlock()
+
+	e.teardown(old)
+
+	if oldRes.isClosed() == false {
+		t.Error("the old session's own resources were not released")
+	}
+	if recentRes.isClosed() {
+		t.Error("the old session closed the resources of the newer one")
+	}
+	if st := e.Status(); st.ProxyAddr != "127.0.0.1:10880" {
+		t.Errorf("the newer session's address was cleared: %+v", st)
+	}
+}
+
+// TestDisconnectReleasesEverySession covers the disconnect path: every
+// session that is registered must let go of what it built, not just the one
+// the engine happens to consider current.
+func TestDisconnectReleasesEverySession(t *testing.T) {
+	e := newTestEngine(t)
+
+	first := newRuntime()
+	second := newRuntime()
+	firstRes := newResources(e.log)
+	secondRes := newResources(e.log)
+	first.setResources(firstRes)
+	second.setResources(secondRes)
+
+	e.mu.Lock()
+	e.watchers["a"] = first
+	e.watchers["b"] = second
+	e.statusRes = secondRes
+	e.mu.Unlock()
+
+	e.Disconnect()
+
+	if !firstRes.isClosed() {
+		t.Error("the first session kept its resources")
+	}
+	if !secondRes.isClosed() {
+		t.Error("the second session kept its resources")
+	}
+}
+
+// TestTheStatusIsNotOverwrittenByASupersededAttempt covers the other half of
+// the ownership rule: an attempt that a newer connect has already replaced
+// must not publish its addresses, or the user would see the address of a
+// tunnel that is already gone.
+func TestTheStatusIsNotOverwrittenByASupersededAttempt(t *testing.T) {
+	e := newTestEngine(t)
+
+	old := newResources(e.log)
+	recent := newResources(e.log)
+	e.mu.Lock()
+	e.statusRes = recent
+	e.status.ProxyAddr = "127.0.0.1:10880"
+	oldGen := e.gen
+	e.mu.Unlock()
+
+	// The generation moved on, so this attempt is the superseded one.
+	e.publishStatus(oldGen+1, old, func(st *Status) {
+		st.ProxyAddr = "127.0.0.1:9999"
+	})
+
+	if st := e.Status(); st.ProxyAddr != "127.0.0.1:10880" {
+		t.Errorf("a superseded attempt published its address: %+v", st)
 	}
 }
 

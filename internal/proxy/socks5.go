@@ -203,6 +203,20 @@ func (s *Server) connect(client net.Conn, target string) {
 		s.report("tcp", target, err)
 		return
 	}
+	// The upstream connection belongs to this relay: it is closed when the
+	// relay ends, and when the server shuts down. Without the second part a
+	// shutdown would wait for a read that never comes back.
+	defer up.Close()
+	upDone := make(chan struct{})
+	defer close(upDone)
+	go func() {
+		select {
+		case <-s.closed:
+			_ = up.Close()
+		case <-upDone:
+		}
+	}()
+
 	_ = up.SetDeadline(time.Time{})
 	bhost, bport := splitHostPort(up.LocalAddr().String())
 	s.reply(client, socksGranted, bhost, bport)

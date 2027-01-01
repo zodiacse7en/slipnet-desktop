@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
@@ -41,15 +42,21 @@ func headlessApp(t *testing.T) (*App, *model.Store) {
 // walkContainers visits every object reachable through containers. Dialog
 // buttons live in a grid, so they are found this way; the widgets inside a
 // form are not reachable and are not needed.
+//
+// A scroll is followed as well: the editor keeps its form inside a scroll,
+// and without this the form and the fields in it cannot be found at all.
 func walkContainers(obj fyne.CanvasObject, fn func(fyne.CanvasObject)) {
 	if obj == nil {
 		return
 	}
 	fn(obj)
-	if c, ok := obj.(*fyne.Container); ok {
+	switch c := obj.(type) {
+	case *fyne.Container:
 		for _, child := range c.Objects {
 			walkContainers(child, fn)
 		}
+	case *container.Scroll:
+		walkContainers(c.Content, fn)
 	}
 }
 

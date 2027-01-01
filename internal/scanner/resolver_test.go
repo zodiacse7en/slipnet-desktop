@@ -38,14 +38,14 @@ func TestResolverAddrUnderstandsEveryShape(t *testing.T) {
 // the port is 853 unless the entry names one.
 func TestServerForUsesTheTransportDefault(t *testing.T) {
 	s := New(Options{Transport: "dot"}, nil)
-	if got := s.serverFor("8.8.8.8").Addr; got != "8.8.8.8:853" {
+	if got := s.serverFor("8.8.8.8", "dot").Addr; got != "8.8.8.8:853" {
 		t.Errorf("dot address = %q", got)
 	}
-	if got := s.serverFor("8.8.8.8:5353").Addr; got != "8.8.8.8:5353" {
+	if got := s.serverFor("8.8.8.8:5353", "dot").Addr; got != "8.8.8.8:5353" {
 		t.Errorf("an explicit port must win: %q", got)
 	}
 	u := New(Options{Transport: "udp"}, nil)
-	if got := u.serverFor("8.8.8.8:53:0").Addr; got != "8.8.8.8:53" {
+	if got := u.serverFor("8.8.8.8:53:0", "udp").Addr; got != "8.8.8.8:53" {
 		t.Errorf("the wire form must not reach the dialer: %q", got)
 	}
 }

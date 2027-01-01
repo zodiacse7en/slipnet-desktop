@@ -115,8 +115,7 @@ func newHomePage(a *App) *homePage {
 	})
 	h.actionBtn.Importance = widget.HighImportance
 	h.retryBtn = widget.NewButtonWithIcon(tr("home.retry"), theme.ViewRefreshIcon(), func() {
-		a.engine.Retry()
-		a.connectActive()
+		a.retryActive()
 	})
 	h.retryBtn.Importance = widget.LowImportance
 

@@ -48,6 +48,20 @@ func (s *Server) httpConnect(client net.Conn, br *bufio.Reader, req *http.Reques
 		writeHTTPStatus(client, http.StatusBadGateway, err.Error())
 		return
 	}
+	// The upstream belongs to this relay: it is closed when the relay ends and
+	// when the server shuts down, so a shutdown is not held up by a read that
+	// never comes back.
+	defer up.Close()
+	upDone := make(chan struct{})
+	defer close(upDone)
+	go func() {
+		select {
+		case <-s.closed:
+			_ = up.Close()
+		case <-upDone:
+		}
+	}()
+
 	_ = up.SetDeadline(time.Time{})
 	s.report("tcp", target, nil)
 	s.beginConn()
@@ -97,6 +111,17 @@ func (s *Server) httpForward(client net.Conn, br *bufio.Reader, req *http.Reques
 		writeHTTPStatus(client, http.StatusBadGateway, err.Error())
 		return
 	}
+	defer up.Close()
+	upDone := make(chan struct{})
+	defer close(upDone)
+	go func() {
+		select {
+		case <-s.closed:
+			_ = up.Close()
+		case <-upDone:
+		}
+	}()
+
 	_ = up.SetDeadline(time.Time{})
 	s.report("tcp", target, nil)
 	s.beginConn()

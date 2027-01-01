@@ -82,10 +82,29 @@ type Result struct {
 	ReplyBytes int
 	EDNS       bool
 	Error      string
+	// UDP and TCP record which transports answered. In the "both" mode every
+	// resolver is asked over both, and the row says which of them worked.
+	UDP bool
+	TCP bool
 	// E2E fills in when end-to-end tunnel testing was requested.
 	E2E        bool
 	E2ELatency int
 	E2EDetail  string
+}
+
+// Transports renders the transports that answered, e.g. "udp+tcp".
+func (r Result) Transports() string {
+	var out []string
+	if r.UDP {
+		out = append(out, "udp")
+	}
+	if r.TCP {
+		out = append(out, "tcp")
+	}
+	if len(out) == 0 {
+		return "—"
+	}
+	return strings.Join(out, "+")
 }
 
 // Line is a compact human-readable summary for the log.
@@ -104,7 +123,8 @@ type Options struct {
 	Domain string
 	// Resolvers are "1.2.3.4" or "1.2.3.4:53" strings.
 	Resolvers []string
-	// Transport is udp, tcp, dot or doh.
+	// Transport is udp, tcp, dot, doh or both. The "both" mode asks every
+	// resolver over UDP and over TCP and reports which of them answered.
 	Transport string
 	// DoHURL is required when Transport is doh.
 	DoHURL string
@@ -154,14 +174,14 @@ func (s *Scanner) Total() int { return len(s.opts.Resolvers) }
 func (s *Scanner) Cancelled() bool { return s.done.Load() }
 
 // serverFor builds the transport for one resolver.
-func (s *Scanner) serverFor(resolver string) *dnsx.Server {
+func (s *Scanner) serverFor(resolver, transport string) *dnsx.Server {
 	def := "53"
-	if s.opts.Transport == "dot" || s.opts.Transport == "tls" {
+	if transport == "dot" || transport == "tls" {
 		def = "853"
 	}
 	return &dnsx.Server{
 		Addr:      resolverAddr(resolver, def),
-		Transport: s.opts.Transport,
+		Transport: transport,
 		DoHURL:    s.opts.DoHURL,
 		Timeout:   s.opts.Timeout,
 	}
@@ -248,8 +268,60 @@ func (s *Scanner) Run(ctx context.Context, onResult func(Result)) []Result {
 func (s *Scanner) Cancel() { s.done.Store(true) }
 
 func (s *Scanner) probe(ctx context.Context, resolver string) Result {
+	if s.opts.Transport == "both" {
+		return s.probeBoth(ctx, resolver)
+	}
+	res := s.probeWith(ctx, resolver, s.opts.Transport)
+	switch s.opts.Transport {
+	case "tcp":
+		res.TCP = res.Error == ""
+	case "dot", "tls":
+		// DoT is a TCP transport, but over TLS: it is reported as TCP.
+		res.TCP = res.Error == ""
+	default:
+		res.UDP = res.Error == ""
+	}
+	return res
+}
+
+// probeBoth asks the resolver over UDP and over TCP at the same time and
+// reports the one that answered.
+//
+// A network that blocks DNS over TCP is common - it is what an "access
+// denied" on a TCP connection usually means - and a resolver that answers
+// over UDP only is still worth having. The row says which transport it was.
+func (s *Scanner) probeBoth(ctx context.Context, resolver string) Result {
+	var wg sync.WaitGroup
+	var udpRes, tcpRes Result
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		udpRes = s.probeWith(ctx, resolver, "udp")
+	}()
+	go func() {
+		defer wg.Done()
+		tcpRes = s.probeWith(ctx, resolver, "tcp")
+	}()
+	wg.Wait()
+
+	udpOK := udpRes.Error == ""
+	tcpOK := tcpRes.Error == ""
+	base := udpRes
+	if !udpOK && tcpOK {
+		base = tcpRes
+	} else if !udpOK && !tcpOK {
+		// Neither answered: the UDP failure is the one worth reporting,
+		// because UDP is what the tunnel uses.
+		base.Error = udpRes.Error
+	}
+	base.UDP = udpOK
+	base.TCP = tcpOK
+	return base
+}
+
+func (s *Scanner) probeWith(ctx context.Context, resolver, transport string) Result {
 	res := Result{Resolver: resolver}
-	srv := s.serverFor(resolver)
+	srv := s.serverFor(resolver, transport)
 	probeCtx, cancel := context.WithTimeout(ctx, s.opts.Timeout*4)
 	defer cancel()
 
@@ -350,6 +422,68 @@ func Sort(rs []Result) {
 		}
 		return rs[i].LatencyMs < rs[j].LatencyMs
 	})
+}
+
+// SortBy orders the results the way the table shows them.
+//
+// "score" is the default order, "latency" puts the quickest first,
+// "resolver" is alphabetical and "e2e" puts the ones that carried a tunnel
+// first.
+func SortBy(rs []Result, by string) {
+	switch by {
+	case "latency":
+		sort.SliceStable(rs, func(i, j int) bool { return rs[i].LatencyMs < rs[j].LatencyMs })
+	case "resolver":
+		sort.SliceStable(rs, func(i, j int) bool { return rs[i].Resolver < rs[j].Resolver })
+	case "e2e":
+		sort.SliceStable(rs, func(i, j int) bool {
+			if rs[i].E2E != rs[j].E2E {
+				return rs[i].E2E
+			}
+			if rs[i].Score != rs[j].Score {
+				return rs[i].Score > rs[j].Score
+			}
+			return rs[i].LatencyMs < rs[j].LatencyMs
+		})
+	default:
+		Sort(rs)
+	}
+}
+
+// Filter keeps the results whose resolver matches the search text and whose
+// score reaches the minimum.
+//
+// An empty search and a minimum of zero keep everything, which is what the
+// table shows before anything is chosen.
+func Filter(rs []Result, search string, minScore int) []Result {
+	needle := strings.ToLower(strings.TrimSpace(search))
+	out := make([]Result, 0, len(rs))
+	for _, r := range rs {
+		if r.Score < minScore {
+			continue
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(r.Resolver), needle) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// TransportCounts says how many resolvers answered over UDP and over TCP.
+//
+// It is what tells the two cases apart: resolvers that are dead answer over
+// neither, and a network that blocks DNS over TCP answers over UDP only.
+func TransportCounts(rs []Result) (udp, tcp int) {
+	for _, r := range rs {
+		if r.UDP {
+			udp++
+		}
+		if r.TCP {
+			tcp++
+		}
+	}
+	return udp, tcp
 }
 
 // BuiltIn returns the embedded resolver list.

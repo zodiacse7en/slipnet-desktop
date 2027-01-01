@@ -126,6 +126,17 @@ func helpLine(pal Palette, text string) *widget.Label {
 	return l
 }
 
+// compactRow puts a caption above an input.
+//
+// The filter bar of the scanner holds three of them side by side, and the
+// wide label column of fieldRow would push the controls off the panel.
+func compactRow(caption string, w fyne.CanvasObject) *fyne.Container {
+	l := widget.NewLabel(caption)
+	l.Importance = widget.LowImportance
+	l.Truncation = fyne.TextTruncateEllipsis
+	return container.NewVBox(l, w)
+}
+
 // bounded lays its children out at the full available size while reporting a
 // small, fixed MinSize. A widget.Table otherwise asks for the sum of its column
 // widths, which pushed whole pages wider than the window and clipped the input

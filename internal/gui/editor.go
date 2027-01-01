@@ -26,10 +26,48 @@ type field struct {
 }
 
 // editor builds the profile form for one kind of tunnel.
+//
+// The form is built again whenever a choice changes what belongs on it - the
+// tunnel type and the DNS transport. That happens in the same window: the
+// form used to be closed and opened again, which looked like the save had
+// not worked and made people press save twice.
 type editor struct {
 	app  *App
 	p    *model.Profile
 	opts []field
+
+	// building is set while the fields are made. A select fires its callback
+	// when it is given its first value, and that callback asks for a
+	// rebuild, so the flag keeps the two apart.
+	building bool
+	// rebuild puts the fields back on screen.
+	rebuild func()
+}
+
+// applyFields copies what is on screen into the profile.
+func (e *editor) applyFields() {
+	for _, f := range e.opts {
+		// A field without an apply function is a heading or a note. Calling
+		// it anyway is a nil function call, which is a crash.
+		if f.apply == nil {
+			continue
+		}
+		f.apply()
+	}
+}
+
+// rebuildNow rebuilds the form after a choice changed what it should show.
+// The values already typed are copied into the profile first, so nothing the
+// user entered is lost.
+func (e *editor) rebuildNow() {
+	if e.building || e.rebuild == nil {
+		return
+	}
+	e.applyFields()
+	e.building = true
+	e.fields()
+	e.building = false
+	e.rebuild()
 }
 
 func (e *editor) text(label string, get func() string, set func(string)) {
@@ -92,6 +130,43 @@ func (e *editor) choice(label string, options []string, get func() string, set f
 	})
 }
 
+// choiceLive is a select that writes its value into the profile as soon as it
+// is picked and can ask for the form to be rebuilt.
+//
+// It has no apply function on purpose. The value is already in the profile
+// the moment it is picked, and writing it a second time would replay a stale
+// copy: after the form is rebuilt the old widget still shows the old choice,
+// and that would undo the new one.
+func (e *editor) choiceLive(label string, options []string, get func() string, set func(string)) {
+	sel := widget.NewSelect(options, func(v string) {
+		if v == "" {
+			return
+		}
+		set(v)
+		e.rebuildNow()
+	})
+	if cur := get(); cur != "" {
+		sel.SetSelected(cur)
+	}
+	e.opts = append(e.opts, field{item: widget.NewFormItem(label, sel)})
+}
+
+// checkLive is a check box that writes its value into the profile as soon as
+// it is ticked and can ask for the form to be rebuilt.
+//
+// Like choiceLive it has no apply function, for the same reason: a stale
+// copy of a tick would undo what another control just did.
+func (e *editor) checkLive(label string, get func() bool, set func(bool)) {
+	c := widget.NewCheck("", nil)
+	c.OnChanged = func(v bool) {
+		set(v)
+		e.rebuildNow()
+	}
+	c.Checked = get()
+	c.Refresh()
+	e.opts = append(e.opts, field{item: widget.NewFormItem(label, c)})
+}
+
 func (e *editor) multi(label string, rows int, get func() string, set func(string)) {
 	entry := widget.NewMultiLineEntry()
 	entry.SetText(get())
@@ -117,8 +192,13 @@ func (e *editor) info(text string) {
 // editProfile opens (or reopens) the profile form.
 func (a *App) editProfile(p *model.Profile) { a.editProfileNotice(p, "") }
 
-// editProfileNotice reopens the form pre-filled with a warning. The profile keeps
-// its edits, so the user fixes the complaint instead of retyping the config.
+// editProfileNotice opens the form pre-filled with a warning.
+//
+// The dialog is built by hand rather than with dialog.NewCustomConfirm, because
+// that one hides the window before it runs the callback. The complaint about
+// an incomplete profile has to be shown in the window that is still open -
+// there is no way to do that once the window is gone, and opening a second
+// one is what made people press save again and again.
 func (a *App) editProfileNotice(p *model.Profile, warn string) {
 	pal := a.palette()
 	isNew := p == nil
@@ -128,24 +208,89 @@ func (a *App) editProfileNotice(p *model.Profile, warn string) {
 		p = p.Clone()
 	}
 
-	// A different tunnel kind needs a different set of sections, so the choice is
-	// only recorded here and applied after the form is submitted. Doing it inside
-	// the field setter was wrong twice over: Fyne hides the dialog before the
-	// callback runs, so the second Hide released the window out from under the
-	// widgets the rest of applyFields was still reading, and the application
-	// crashed on save.
-	var switchTo string
-
 	e := &editor{app: a, p: p}
-	e.section(tr("editor.section_basic"))
-	e.text(tr("editor.name"), func() string { return p.Name }, func(v string) { p.Name = v })
-	e.choice(tr("editor.tunnel"), tunnelNames(), func() string { return p.Meta().Name }, func(v string) {
-		id, ok := tunnelIDByName(v)
-		if !ok || id == p.Tunnel {
+
+	form := widget.NewForm()
+	scroll := container.NewVScroll(form)
+	scroll.SetMinSize(fyne.NewSize(680, 460))
+
+	notice := canvas.NewText(warn, pal.Warning)
+	notice.TextSize = 12
+	content := container.NewVBox(container.NewPadded(scroll), container.NewPadded(notice))
+
+	// The form is replaced as a whole: a form that only adds rows would keep
+	// the widgets of the fields that are gone.
+	e.rebuild = func() {
+		items := make([]*widget.FormItem, 0, len(e.opts))
+		for _, f := range e.opts {
+			items = append(items, f.item)
+		}
+		scroll.Content = widget.NewForm(items...)
+		scroll.Refresh()
+	}
+	e.building = true
+	e.fields()
+	e.building = false
+	e.rebuild()
+
+	title := tr("editor.title_edit")
+	if isNew {
+		title = tr("editor.title_new")
+	}
+
+	d := dialog.NewCustomWithoutButtons(title, content, a.win)
+
+	cancel := widget.NewButtonWithIcon(tr("editor.cancel"), theme.CancelIcon(), func() {
+		d.Hide()
+	})
+	save := widget.NewButtonWithIcon(tr("editor.save"), theme.ConfirmIcon(), func() {
+		e.applyFields()
+		if p.Name == "" {
+			p.Name = p.Domain
+		}
+		if msg := p.Validate(); msg != "" {
+			// The complaint belongs in this window. The profile is not
+			// stored: a half-finished one would sit in the list as if it
+			// worked, and the user can fix the field right here.
+			notice.Text = "⚠ " + msg
+			notice.Color = pal.Warning
+			notice.Refresh()
 			return
 		}
-		switchTo = id
+		notice.Text = ""
+		notice.Refresh()
+		if err := a.store.SaveProfile(p); err != nil {
+			a.errorDialog(err)
+			return
+		}
+		a.bus.Logf(logx.LevelInfo, "ui", "saved profile %q", p.Name)
+		a.profiles.reload()
+		d.Hide()
 	})
+	d.SetButtons([]fyne.CanvasObject{cancel, save})
+	d.Resize(fyne.NewSize(760, 620))
+	d.Show()
+}
+
+// fields fills the editor with the fields the profile needs right now.
+//
+// The list of fields is replaced, not added to: the editor is rebuilt when a
+// choice changes what belongs on the form, and keeping the old fields would
+// show every field twice.
+func (e *editor) fields() {
+	p := e.p
+	e.opts = nil
+	e.section(tr("editor.section_basic"))
+	e.text(tr("editor.name"), func() string { return p.Name }, func(v string) { p.Name = v })
+	e.choiceLive(tr("editor.tunnel"), tunnelNames(),
+		func() string { return p.Meta().Name },
+		func(v string) {
+			id, ok := tunnelIDByName(v)
+			if !ok || id == p.Tunnel {
+				return
+			}
+			p.Tunnel = id
+		})
 	e.text(tr("editor.domain"), func() string { return p.Domain }, func(v string) { p.Domain = v })
 	if !p.Meta().Supports {
 		e.info(tr("editor.not_supported"))
@@ -154,10 +299,18 @@ func (a *App) editProfileNotice(p *model.Profile, warn string) {
 	switch p.Meta().Kind {
 	case model.KindDNSTunnel:
 		e.text(tr("editor.pubkey"), func() string { return p.DNSTTPublicKey }, func(v string) { p.DNSTTPublicKey = v })
-		e.resolverField(p)
 		e.section(tr("editor.section_dns"))
-		e.choice(tr("editor.transport"), []string{"udp", "tcp", "dot", "doh"}, func() string { return p.DNSTransport }, func(v string) { p.DNSTransport = v })
-		e.text(tr("editor.doh_url"), func() string { return p.DoHURL }, func(v string) { p.DoHURL = v })
+		e.choiceLive(tr("editor.transport"), []string{"udp", "tcp", "dot", "doh"},
+			func() string { return transportOf(p) },
+			func(v string) { p.DNSTransport = v })
+		// Only the fields that mean something for the chosen transport are
+		// shown: a DoH tunnel has no resolvers and no other tunnel has a
+		// DoH URL.
+		if transportOf(p) == "doh" {
+			e.text(tr("editor.doh_url"), func() string { return p.DoHURL }, func(v string) { p.DoHURL = v })
+		} else {
+			e.resolverField(p)
+		}
 		e.check(tr("editor.authoritative"), func() bool { return p.AuthoritativeMode }, func(v bool) { p.AuthoritativeMode = v })
 		if p.Tunnel == model.TunnelNoizDNS || p.Tunnel == model.TunnelNoizDNSSSH {
 			e.check(tr("editor.stealth"), func() bool { return p.NoizStealth }, func(v bool) { p.NoizStealth = v })
@@ -195,7 +348,10 @@ func (a *App) editProfileNotice(p *model.Profile, warn string) {
 	if p.Meta().Kind == model.KindDNSTunnel || p.Meta().Kind == model.KindSSH || p.Meta().Kind == model.KindSOCKS {
 		if p.Meta().Kind == model.KindDNSTunnel {
 			e.section(tr("editor.section_ssh"))
-			e.check(tr("editor.ssh_enabled"), func() bool { return p.UsesSSH() }, func(v bool) {
+			// The tick rewrites the tunnel as well, so it has to write
+			// through at once. A copy that was only applied on save would
+			// replay the old tick and undo the tunnel the list just set.
+			e.checkLive(tr("editor.ssh_enabled"), func() bool { return p.UsesSSH() }, func(v bool) {
 				p.SSHEnabled = v
 				if v && !p.Meta().HasSSH {
 					if sshVariant, ok := sshPair(p.Tunnel); ok {
@@ -243,74 +399,6 @@ func (a *App) editProfileNotice(p *model.Profile, warn string) {
 	e.section(tr("editor.section_proxy"))
 	e.text(tr("editor.listen_host"), func() string { return p.ListenHost }, func(v string) { p.ListenHost = v })
 	e.num(tr("editor.listen_port"), func() int { return p.ListenPort }, func(v int) { p.ListenPort = v })
-
-	items := make([]*widget.FormItem, 0, len(e.opts))
-	for _, f := range e.opts {
-		items = append(items, f.item)
-	}
-	form := widget.NewForm(items...)
-	scroll := container.NewVScroll(form)
-	scroll.SetMinSize(fyne.NewSize(680, 460))
-
-	notice := canvas.NewText(warn, pal.Warning)
-	notice.TextSize = 12
-	content := container.NewVBox(container.NewPadded(scroll), container.NewPadded(notice))
-
-	applyFields := func() {
-		for _, f := range e.opts {
-			// A field without an apply function is a heading or a note. Calling
-			// it anyway is a nil function call, which is a crash, and the crash
-			// happens on every save because the basic section is always there.
-			if f.apply == nil {
-				continue
-			}
-			f.apply()
-		}
-	}
-	title := tr("editor.title_edit")
-	if isNew {
-		title = tr("editor.title_new")
-	}
-
-	d := dialog.NewCustomConfirm(title, tr("editor.save"), tr("editor.cancel"), content, func(ok bool) {
-		if !ok {
-			return
-		}
-		applyFields()
-		if p.Name == "" {
-			p.Name = p.Domain
-		}
-		if switchTo != "" {
-			// The dialog is already closed at this point, so opening a fresh form
-			// for the new kind is safe; touching d is not.
-			p.Tunnel = switchTo
-			if err := a.store.SaveProfile(p); err != nil {
-				a.bus.Logf(logx.LevelWarn, "ui", "switching tunnel type: %v", err)
-			}
-			a.profiles.reload()
-			a.editProfileNotice(p, "")
-			return
-		}
-		if msg := p.Validate(); msg != "" {
-			if p.Meta().Supports {
-				// Still store it: users often add the key later.
-				_ = a.store.SaveProfile(p)
-				a.profiles.reload()
-			}
-			// Reopening with the complaint is the only way to show it: the window
-			// this callback runs in has already been hidden by Fyne.
-			a.editProfileNotice(p, "⚠ "+msg)
-			return
-		}
-		if err := a.store.SaveProfile(p); err != nil {
-			a.errorDialog(err)
-			return
-		}
-		a.bus.Logf(logx.LevelInfo, "ui", "saved profile %q", p.Name)
-		a.profiles.reload()
-	}, a.win)
-	d.Resize(fyne.NewSize(760, 620))
-	d.Show()
 }
 
 // password adds a masked text field.
@@ -323,26 +411,24 @@ func (e *editor) password(label string, get func() string, set func(string)) {
 	})
 }
 
-// resolverField offers the multi-line resolver editor with a helper button.
+// resolverField offers the resolver list with the helper buttons beside it.
 func (e *editor) resolverField(p *model.Profile) {
-	entry := widget.NewMultiLineEntry()
-	entry.SetMinRowsVisible(3)
-	entry.SetText(model.DisplayResolvers(p.Resolvers))
-	entry.SetPlaceHolder("8.8.8.8, 1.1.1.1")
+	list := newResolverList(e.app, p.Resolvers, nil)
+
 	btn := widget.NewButtonWithIcon(tr("scanner.builtin"), theme.ViewRefreshIcon(), func() {
-		list := scanner.BuiltIn()
-		if len(list) > 12 {
-			list = list[:12]
+		built := scanner.BuiltIn()
+		if len(built) > 12 {
+			built = built[:12]
 		}
 		var rs []model.Resolver
-		for _, l := range list {
+		for _, l := range built {
 			rs = append(rs, model.Resolver{Host: l, Port: 53})
 		}
-		entry.SetText(model.DisplayResolvers(rs))
+		list.set(rs)
 	})
-	// The pool is the user's own list of resolvers that were found to work, kept on
-	// the Scanner page; a new profile should start from it rather than from the
-	// built-in public list every time.
+	// The pool is the user's own list of resolvers that were found to work,
+	// kept on the Scanner page; a new profile should start from it rather
+	// than from the built-in public list every time.
 	pool := widget.NewButtonWithIcon(tr("scanner.pool_use"), theme.ListIcon(), func() {
 		st := e.app.store.Settings()
 		extra := st.PoolResolvers()
@@ -350,18 +436,36 @@ func (e *editor) resolverField(p *model.Profile) {
 			e.app.infoDialog(tr("scanner.pool"), "The pool is empty — scan and save some resolvers first.")
 			return
 		}
-		mine := model.ParseResolverList(entry.Text)
-		// Merged rather than replaced: whatever the profile already had stays first,
-		// because an operator who listed an authoritative resolver means it.
-		entry.SetText(model.DisplayResolvers(model.MergeResolvers(mine, extra, 0)))
+		// Merged rather than replaced: whatever the profile already had stays
+		// first, because an operator who listed an authoritative resolver
+		// means it.
+		list.merge(extra)
 	})
+	side := container.NewVBox(
+		container.NewHBox(container.NewPadded(btn), container.NewPadded(pool)),
+	)
 	e.opts = append(e.opts, field{
 		item: widget.NewFormItem(tr("editor.resolvers"),
-			container.NewBorder(nil, nil, nil, container.NewHBox(container.NewPadded(btn), container.NewPadded(pool)), entry)),
+			container.NewBorder(nil, nil, nil, side, list.container())),
 		apply: func() {
-			p.Resolvers = model.ParseResolverList(entry.Text)
+			p.Resolvers = list.values()
 		},
 	})
+}
+
+// transportOf returns the DNS transport in use. An empty one means UDP, which
+// is what the tunnel does when nothing else is asked for.
+func transportOf(p *model.Profile) string {
+	switch strings.ToLower(strings.TrimSpace(p.DNSTransport)) {
+	case "tcp":
+		return "tcp"
+	case "dot", "tls":
+		return "dot"
+	case "doh", "https":
+		return "doh"
+	default:
+		return "udp"
+	}
 }
 
 func tunnelNames() []string {
@@ -372,12 +476,31 @@ func tunnelNames() []string {
 	return out
 }
 
+// tunnelIDByName maps a display name back to its tunnel id.
+//
+// The exact name always wins. Only when nothing matches exactly do we fall
+// back to a prefix, and then the longest prefix wins: "DNSTT + SSH" starts
+// with "DNSTT", so a prefix-first lookup answered "dnstt" for it and
+// silently turned an SSH profile into a plain one.
 func tunnelIDByName(name string) (string, bool) {
 	name = strings.TrimSpace(name)
 	for _, t := range model.Tunnels {
-		if t.Name == name || strings.HasPrefix(name, t.Name) {
+		if t.Name == name {
 			return t.ID, true
 		}
+	}
+	best := ""
+	bestID := ""
+	for _, t := range model.Tunnels {
+		if !strings.HasPrefix(name, t.Name) {
+			continue
+		}
+		if len(t.Name) > len(best) {
+			best, bestID = t.Name, t.ID
+		}
+	}
+	if bestID != "" {
+		return bestID, true
 	}
 	return "", false
 }

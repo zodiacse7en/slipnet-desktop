@@ -247,6 +247,67 @@ func buildDNSTunnel(p *model.Profile, cfg Config) (Exit, error) {
 		return nil, err
 	}
 
+	t, err := startTunnel(p, cfg, dnsAddr, internal, func(addr string) (dnsTunnel, error) {
+		return startDNSTunnel(p, cfg, addr, internal)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	inner, err := wrapDNSTunnel(p, internal, cfg)
+	if err != nil {
+		t.Stop()
+		return nil, err
+	}
+	kind := "dnstt"
+	switch p.Tunnel {
+	case model.TunnelNoizDNS, model.TunnelNoizDNSSSH:
+		kind = "noizdns"
+	case model.TunnelVayDNS, model.TunnelVayDNSSSH:
+		kind = "vaydns"
+	}
+	if p.UsesSSH() {
+		kind += "+ssh"
+	}
+	return &dnsExit{tunnel: t, inner: inner, kind: kind, endpoint: p.Domain, log: log}, nil
+}
+
+// startTunnel starts the tunnel and falls back to plain DNS when the
+// transport the profile asked for is refused.
+//
+// A resolver that refuses the transport - a firewall that blocks DNS over
+// TCP, which is what "access denied" means on Windows - would otherwise
+// leave the profile with no tunnel at all. Plain DNS over UDP is what a DNS
+// tunnel normally uses, so the tunnel is tried again over UDP before the
+// attempt is given up.
+func startTunnel(p *model.Profile, cfg Config, dnsAddr, internal string,
+	start func(addr string) (dnsTunnel, error)) (dnsTunnel, error) {
+	log := cfg.logger()
+	t, err := start(dnsAddr)
+	if err == nil {
+		return t, nil
+	}
+	fallback, ok := udpFallback(dnsAddr)
+	if !ok {
+		return nil, err
+	}
+	log.Warnf("the %s transport was refused (%v); trying UDP instead", transportName(p), err)
+	t2, err2 := start(fallback)
+	if err2 != nil {
+		// The fallback failed too. The original error is the one that
+		// describes the transport the profile actually asked for, so it is
+		// the one worth reporting.
+		log.Warnf("the UDP fallback failed as well: %v", err2)
+		return nil, err
+	}
+	log.Warnf("the tunnel is running over UDP; the %s transport is not available on this network",
+		transportName(p))
+	return t2, nil
+}
+
+// startDNSTunnel builds the tunnel client and starts it.
+func startDNSTunnel(p *model.Profile, cfg Config, dnsAddr, internal string) (dnsTunnel, error) {
+	log := cfg.logger()
 	var t dnsTunnel
 	switch p.Tunnel {
 	case model.TunnelVayDNS, model.TunnelVayDNSSSH:
@@ -268,26 +329,61 @@ func buildDNSTunnel(p *model.Profile, cfg Config) (Exit, error) {
 	log.Infof("starting tunnel: domain=%s resolvers=%s", p.Domain, dnsAddr)
 	start := time.Now()
 	if err := t.Start(); err != nil {
+		t.Stop()
 		return nil, fmt.Errorf("tunnel start: %w", err)
 	}
 	log.Infof("tunnel up in %s (internal endpoint %s)", time.Since(start).Round(time.Millisecond), internal)
+	return t, nil
+}
 
-	inner, err := wrapDNSTunnel(p, internal, cfg)
-	if err != nil {
-		t.Stop()
-		return nil, err
+// transportName names the DNS transport of a profile, for the messages.
+func transportName(p *model.Profile) string {
+	switch strings.ToLower(strings.TrimSpace(p.DNSTransport)) {
+	case "tcp":
+		return "TCP"
+	case "dot", "tls":
+		return "DoT"
+	case "doh", "https":
+		return "DoH"
+	default:
+		return "UDP"
 	}
-	kind := "dnstt"
-	switch p.Tunnel {
-	case model.TunnelNoizDNS, model.TunnelNoizDNSSSH:
-		kind = "noizdns"
-	case model.TunnelVayDNS, model.TunnelVayDNSSSH:
-		kind = "vaydns"
+}
+
+// udpFallback turns a resolver list that asks for TCP or DoT into the same
+// list over plain DNS.
+//
+// The second result is false when there is nothing to fall back to: a list
+// that is already UDP, or a DoH profile, which has no resolvers at all.
+func udpFallback(dnsAddr string) (string, bool) {
+	if dnsAddr == "" {
+		return "", false
 	}
-	if p.UsesSSH() {
-		kind += "+ssh"
+	parts := strings.Split(dnsAddr, ",")
+	out := make([]string, 0, len(parts))
+	changed := false
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		switch {
+		case strings.HasPrefix(part, "tcp://"):
+			part = strings.TrimPrefix(part, "tcp://")
+			changed = true
+		case strings.HasPrefix(part, "tls://"):
+			part = strings.TrimPrefix(part, "tls://")
+			if strings.HasSuffix(part, ":853") {
+				part = strings.TrimSuffix(part, ":853") + ":53"
+			}
+			changed = true
+		case strings.Contains(part, "://"):
+			// A DoH URL: there is no UDP behind it.
+			return "", false
+		}
+		out = append(out, part)
 	}
-	return &dnsExit{tunnel: t, inner: inner, kind: kind, endpoint: p.Domain, log: log}, nil
+	if !changed {
+		return "", false
+	}
+	return strings.Join(out, ","), true
 }
 
 // wrapDNSTunnel chains SSH when the profile asks for it, otherwise it speaks

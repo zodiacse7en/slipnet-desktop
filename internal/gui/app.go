@@ -387,7 +387,7 @@ func (a *App) buildMenu() {
 		fyne.NewMenu(tr("home.state"),
 			fyne.NewMenuItem(tr("home.connect"), func() { a.connectActive() }),
 			fyne.NewMenuItem(tr("home.disconnect"), func() { a.disconnect() }),
-			fyne.NewMenuItem(tr("home.retry"), func() { a.engine.Retry(); a.connectActive() }),
+			fyne.NewMenuItem(tr("home.retry"), func() { a.retryActive() }),
 		),
 		fyne.NewMenu(tr("nav.home"),
 			fyne.NewMenuItem(tr("nav.home"), func() { a.showPage(pageHome) }),
@@ -580,6 +580,22 @@ func (a *App) connectID(id string) {
 		return
 	}
 	a.showPage(pageHome)
+}
+
+// retryActive restarts the tunnel that is running, or connects the selected
+// profile when nothing is running.
+//
+// It must not call connectActive() after engine.Retry(): the engine is still
+// busy with the session it is rebuilding, so a second connect would be
+// refused with "a tunnel is already running" and "Retry now" would fail
+// while it is working.
+func (a *App) retryActive() {
+	switch a.currentStatus().State {
+	case engine.StateConnected, engine.StateConnecting, engine.StateReconnecting:
+		a.engine.Retry()
+	default:
+		a.connectActive()
+	}
 }
 
 // disconnect stops the current session.

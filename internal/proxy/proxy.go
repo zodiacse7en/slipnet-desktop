@@ -129,6 +129,13 @@ type Server struct {
 	closed  chan struct{}
 	once    sync.Once
 	wg      sync.WaitGroup
+
+	// live holds the connections that are still open. They are closed when the
+	// server shuts down, because a client that keeps a socket open would
+	// otherwise hold the shutdown up until its idle deadline - five minutes -
+	// and the window would freeze for exactly that long.
+	liveMu sync.Mutex
+	live   map[net.Conn]struct{}
 }
 
 // Listen binds the socket. A zero port is resolved to whatever the OS gives.
@@ -142,9 +149,41 @@ func (s *Server) Listen() error {
 	}
 	s.ln = ln
 	s.closed = make(chan struct{})
+	s.live = map[net.Conn]struct{}{}
 	s.wg.Add(1)
 	go s.acceptLoop()
 	return nil
+}
+
+// track remembers a connection so that Close can end it.
+func (s *Server) track(c net.Conn) {
+	s.liveMu.Lock()
+	if s.live == nil {
+		s.live = map[net.Conn]struct{}{}
+	}
+	s.live[c] = struct{}{}
+	s.liveMu.Unlock()
+}
+
+// untrack forgets a connection that has ended.
+func (s *Server) untrack(c net.Conn) {
+	s.liveMu.Lock()
+	delete(s.live, c)
+	s.liveMu.Unlock()
+}
+
+// closeLive ends the connections that are still open. The handlers are
+// waiting on them, so this is what lets the shutdown finish at once.
+func (s *Server) closeLive() {
+	s.liveMu.Lock()
+	conns := make([]net.Conn, 0, len(s.live))
+	for c := range s.live {
+		conns = append(conns, c)
+	}
+	s.liveMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 // Addr returns the bound address, useful when port 0 was requested.
@@ -156,12 +195,17 @@ func (s *Server) BoundAddr() string {
 }
 
 // Close stops accepting and returns once the loop has exited.
+//
+// The open connections are ended as well: a client that keeps its socket open
+// would otherwise keep a handler - and this call - waiting for the idle
+// deadline, which is what made disconnecting freeze the window.
 func (s *Server) Close() error {
 	s.once.Do(func() {
 		if s.ln != nil {
 			_ = s.ln.Close()
 		}
 		close(s.closed)
+		s.closeLive()
 	})
 	s.wg.Wait()
 	return nil
@@ -183,9 +227,12 @@ func (s *Server) acceptLoop() {
 			}
 			return
 		}
+		s.track(conn)
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			defer s.untrack(conn)
+			defer conn.Close()
 			switch s.Kind {
 			case "http":
 				s.handleHTTP(conn)

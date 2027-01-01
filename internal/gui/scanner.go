@@ -35,10 +35,16 @@ type scannerPage struct {
 	domain     *widget.Entry
 	transport  *widget.Select
 	dohURL     *widget.Entry
+	dohRow     *fyne.Container
 	resolverTx *widget.Entry
 	poolTx     *widget.Entry
 	concurrency *widget.Entry
 	e2eCheck   *widget.Check
+
+	sortSel   *widget.Select
+	filterTx  *widget.Entry
+	scoreSel  *widget.Select
+	selCount  *canvas.Text
 
 	startBtn *widget.Button
 	stopBtn  *widget.Button
@@ -48,7 +54,12 @@ type scannerPage struct {
 	table *widget.Table
 	mu    sync.Mutex
 	rows  []scanner.Result
-	marks map[string]scanner.E2EOutcome
+	// view is what the table shows: the rows that pass the filter, in the
+	// chosen order.
+	view []scanner.Result
+	// selected holds the resolvers the user ticked.
+	selected map[string]bool
+	marks    map[string]scanner.E2EOutcome
 	// dirty marks the table as needing a repaint. A scan produces a result
 	// every few milliseconds and each one used to trigger a full table
 	// relayout, which kept the interface busy repainting instead of scanning.
@@ -58,11 +69,11 @@ type scannerPage struct {
 	running bool
 }
 
-var scanColumns = []string{"Resolver", "Score", "Latency", "Checks", "E2E", "Detail"}
+var scanColumns = []string{"", "Resolver", "Score", "Latency", "Checks", "Transport", "E2E", "Detail"}
 
 func newScannerPage(a *App) *scannerPage {
 	pal := a.palette()
-	s := &scannerPage{app: a, pal: pal, marks: map[string]scanner.E2EOutcome{}}
+	s := &scannerPage{app: a, pal: pal, marks: map[string]scanner.E2EOutcome{}, selected: map[string]bool{}}
 
 	profiles := a.store.Profiles()
 	names := make([]string, 0, len(profiles))
@@ -74,7 +85,9 @@ func newScannerPage(a *App) *scannerPage {
 	s.domain = widget.NewEntry()
 	s.domain.SetPlaceHolder("t.example.com")
 
-	s.transport = widget.NewSelect([]string{"UDP", "TCP", "DOT", "DOH"}, nil)
+	s.transport = widget.NewSelect([]string{"UDP", "TCP", "DOT", "DOH", "BOTH"}, func(string) {
+		s.updateTransportFields()
+	})
 	s.transport.SetSelected("UDP")
 	s.dohURL = widget.NewEntry()
 	s.dohURL.SetPlaceHolder("https://dns.google/dns-query")
@@ -95,6 +108,7 @@ func newScannerPage(a *App) *scannerPage {
 		if p.DNSTransport != "" {
 			s.transport.SetSelected(strings.ToUpper(p.DNSTransport))
 		}
+		s.updateTransportFields()
 	})
 	if len(names) > 0 {
 		seed := names[0]
@@ -113,6 +127,21 @@ func newScannerPage(a *App) *scannerPage {
 	s.concurrency.SetText("16")
 	s.e2eCheck = widget.NewCheck(tr("scanner.e2e"), nil)
 
+	// The results can be put in order and narrowed down, and the rows can be
+	// ticked to pick the good ones.
+	s.sortSel = widget.NewSelect([]string{"Score", "Latency", "Resolver", "E2E"}, func(string) {
+		s.rebuildView()
+	})
+	s.sortSel.SetSelected("Score")
+	s.filterTx = widget.NewEntry()
+	s.filterTx.SetPlaceHolder("8.8.")
+	s.filterTx.OnChanged = func(string) { s.rebuildView() }
+	s.scoreSel = widget.NewSelect([]string{"All", "1+", "2+", "3+", "4+", "5+", "6/6"}, func(string) {
+		s.rebuildView()
+	})
+	s.scoreSel.SetSelected("All")
+	s.selCount = subtitle(pal, "")
+
 	s.startBtn = widget.NewButtonWithIcon(tr("scanner.start"), theme.MediaPlayIcon(), s.start)
 	s.startBtn.Importance = widget.HighImportance
 	s.stopBtn = widget.NewButtonWithIcon(tr("scanner.stop"), theme.MediaStopIcon(), s.stop)
@@ -123,12 +152,14 @@ func newScannerPage(a *App) *scannerPage {
 	s.progress.Hide()
 	s.statusTx = subtitle(pal, tr("scanner.none"))
 
+	s.dohRow = fieldRow(pal, "DoH URL", s.dohURL)
+
 	options := newPanel(pal, container.NewVBox(
 		sectionTitle(pal, tr("scanner.title")),
 		fieldRow(pal, tr("nav.profiles"), s.profileSel),
 		fieldRow(pal, tr("scanner.domain"), s.domain),
 		fieldRow(pal, tr("scanner.transport"), s.transport),
-		fieldRow(pal, "DoH URL", s.dohURL),
+		s.dohRow,
 		fieldRow(pal, tr("scanner.concurrency"), s.concurrency),
 		container.NewPadded(s.e2eCheck),
 		fieldRow(pal, tr("scanner.resolvers"), boundedBox(s.resolverTx, fyne.NewSize(420, 96))),
@@ -154,7 +185,7 @@ func newScannerPage(a *App) *scannerPage {
 		func() (int, int) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			return len(s.rows), len(scanColumns)
+			return len(s.view), len(scanColumns)
 		},
 		func() fyne.CanvasObject {
 			t := canvas.NewText("", pal.Text)
@@ -162,28 +193,60 @@ func newScannerPage(a *App) *scannerPage {
 			return t
 		},
 		func(id widget.TableCellID, obj fyne.CanvasObject) {
+			// Everything the cell needs is read under the lock: the rows are
+			// filled in by the scan and the marks by the end-to-end test.
 			s.mu.Lock()
-			defer s.mu.Unlock()
-			t, ok := obj.(*canvas.Text)
-			if !ok || id.Row >= len(s.rows) || id.Col >= len(scanColumns) {
+			if id.Row >= len(s.view) || id.Col >= len(scanColumns) {
+				s.mu.Unlock()
 				return
 			}
-			row := s.rows[id.Row]
+			row := s.view[id.Row]
+			mark := s.marks[row.Resolver]
+			picked := s.selected[row.Resolver]
+			s.mu.Unlock()
+
+			if id.Col == 0 {
+				c, ok := obj.(*widget.Check)
+				if !ok {
+					return
+				}
+				// The value is set directly: SetChecked would call the
+				// callback and mark the row as picked by the reader.
+				c.Checked = picked
+				c.OnChanged = func(on bool) {
+					s.mu.Lock()
+					if on {
+						s.selected[row.Resolver] = true
+					} else {
+						delete(s.selected, row.Resolver)
+					}
+					s.mu.Unlock()
+					s.updateSelectionCount()
+				}
+				c.Refresh()
+				return
+			}
+			t, ok := obj.(*canvas.Text)
+			if !ok {
+				return
+			}
 			texts := []string{
+				"",
 				row.Resolver,
 				strconv.Itoa(row.Score) + "/6",
 				strconv.Itoa(row.LatencyMs) + " ms",
 				row.Checks.Tags(),
-				e2eLabel(row, s.marks[row.Resolver]),
+				row.Transports(),
+				e2eLabel(row, mark),
 				orDash(row.Error),
 			}
 			t.Text = texts[id.Col]
 			switch {
-			case id.Col == 1 && row.Score >= 5:
+			case id.Col == 2 && row.Score >= 5:
 				t.Color = pal.Connected
-			case id.Col == 1 && row.Score <= 2:
+			case id.Col == 2 && row.Score <= 2:
 				t.Color = pal.Disconnected
-			case id.Col == 4 && row.E2E:
+			case id.Col == 6 && row.E2E:
 				t.Color = pal.Connected
 			default:
 				t.Color = pal.Text
@@ -191,12 +254,28 @@ func newScannerPage(a *App) *scannerPage {
 			t.Refresh()
 		},
 	)
-	s.table.SetColumnWidth(0, 160)
-	s.table.SetColumnWidth(1, 60)
-	s.table.SetColumnWidth(2, 80)
-	s.table.SetColumnWidth(3, 240)
-	s.table.SetColumnWidth(4, 100)
-	s.table.SetColumnWidth(5, 200)
+	s.table.CreateHeader = func() fyne.CanvasObject {
+		t := canvas.NewText("", pal.TextMuted)
+		t.TextSize = 12
+		t.TextStyle = fyne.TextStyle{Bold: true}
+		return t
+	}
+	s.table.UpdateHeader = func(id widget.TableCellID, obj fyne.CanvasObject) {
+		t, ok := obj.(*canvas.Text)
+		if !ok || id.Col >= len(scanColumns) {
+			return
+		}
+		t.Text = scanColumns[id.Col]
+		t.Refresh()
+	}
+	s.table.SetColumnWidth(0, 36)
+	s.table.SetColumnWidth(1, 160)
+	s.table.SetColumnWidth(2, 60)
+	s.table.SetColumnWidth(3, 80)
+	s.table.SetColumnWidth(4, 240)
+	s.table.SetColumnWidth(5, 90)
+	s.table.SetColumnWidth(6, 100)
+	s.table.SetColumnWidth(7, 200)
 
 	// The pool is the client-wide resolver list. The dnstt.xyz app keeps a similar
 	// "DNS server list" with latency results attached, because the people who need
@@ -218,15 +297,38 @@ func newScannerPage(a *App) *scannerPage {
 
 	results := newPanel(pal, container.NewVBox(
 		sectionTitle(pal, tr("scanner.results")),
+		container.NewHBox(
+			compactRow(tr("scanner.sort"), s.sortSel),
+			compactRow(tr("scanner.filter"), s.filterTx),
+			compactRow(tr("scanner.score"), s.scoreSel),
+		),
+		container.NewHBox(
+			s.selCount,
+			widget.NewButtonWithIcon(tr("scanner.selected_pool"), theme.ContentAddIcon(), s.selectedToPool),
+			widget.NewButtonWithIcon(tr("scanner.selected_profile"), theme.ConfirmIcon(), s.selectedToProfile),
+		),
 		boundedBox(s.table, fyne.NewSize(560, 240)),
 	))
 
 	s.root = container.NewBorder(header, container.NewPadded(s.progress), nil, nil,
 		container.NewVScroll(container.NewPadded(container.NewVBox(options, poolPanel, results))))
+	s.updateTransportFields()
 	return s
 }
 
 func (s *scannerPage) container() fyne.CanvasObject { return s.root }
+
+// updateTransportFields shows the DoH URL only when it means something.
+func (s *scannerPage) updateTransportFields() {
+	if s.dohRow == nil {
+		return
+	}
+	if strings.EqualFold(s.transport.Selected, "DOH") {
+		s.dohRow.Show()
+	} else {
+		s.dohRow.Hide()
+	}
+}
 
 // setProfile preselects a profile when jumping in from the profile list.
 func (s *scannerPage) setProfile(id string) {
@@ -241,6 +343,7 @@ func (s *scannerPage) setProfile(id string) {
 	if p.DNSTransport != "" {
 		s.transport.SetSelected(strings.ToUpper(p.DNSTransport))
 	}
+	s.updateTransportFields()
 }
 
 func (s *scannerPage) loadFile() {
@@ -280,8 +383,11 @@ func (s *scannerPage) start() {
 
 	s.mu.Lock()
 	s.rows = nil
+	s.view = nil
 	s.marks = map[string]scanner.E2EOutcome{}
+	s.selected = map[string]bool{}
 	s.mu.Unlock()
+	s.updateSelectionCount()
 	s.table.Refresh()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -323,7 +429,7 @@ func (s *scannerPage) start() {
 			}
 			fyne.Do(func() {
 				s.progress.SetValue(float64(len(s.snapshot())) / float64(len(resolvers)))
-				s.table.Refresh()
+				s.rebuildView()
 			})
 		}
 	}()
@@ -337,7 +443,8 @@ func (s *scannerPage) start() {
 				s.progress.Hide()
 				s.statusTx.Text = fmt.Sprintf("%s — %d %s", tr("scanner.done"), len(s.snapshot()), tr("scanner.results"))
 				s.statusTx.Refresh()
-				s.table.Refresh()
+				s.rebuildView()
+				s.noteTransportSupport()
 				s.app.bus.Logf(logx.LevelInfo, "scanner", "scan finished in %s", time.Since(started).Round(time.Second))
 			})
 		}()
@@ -385,12 +492,160 @@ func (s *scannerPage) start() {
 				}
 			}
 			s.mu.Unlock()
-			fyne.Do(func() { s.table.Refresh() })
+			fyne.Do(func() { s.rebuildView() })
 		})
 		_ = outcomes
 		sort.SliceStable(results, func(i, j int) bool { return better(results[i], results[j]) })
-		fyne.Do(func() { s.table.Refresh() })
+		fyne.Do(func() { s.rebuildView() })
 	}()
+}
+
+// noteTransportSupport says when the network refused one of the transports.
+//
+// Every resolver failing the same way is the tell: a firewall that blocks
+// DNS over TCP gives the same answer for every address, while dead
+// resolvers fail in their own ways.
+func (s *scannerPage) noteTransportSupport() {
+	rows := s.snapshot()
+	if len(rows) == 0 {
+		return
+	}
+	udp, tcp := scanner.TransportCounts(rows)
+	if udp > 0 && tcp == 0 {
+		s.app.bus.Logf(logx.LevelWarn, "scanner",
+			"no resolver answered over TCP; the network or a firewall blocks DNS over TCP")
+		s.statusTx.Text = fmt.Sprintf("%s — %s", tr("scanner.done"), tr("scanner.no_tcp"))
+		s.statusTx.Refresh()
+	}
+}
+
+// rebuildView puts the rows in order and drops the ones the filter excludes.
+func (s *scannerPage) rebuildView() {
+	s.mu.Lock()
+	rows := append([]scanner.Result(nil), s.rows...)
+	s.mu.Unlock()
+
+	view := scanner.Filter(rows, s.filterTx.Text, s.minScore())
+	scanner.SortBy(view, s.sortValue())
+
+	s.mu.Lock()
+	s.view = view
+	s.mu.Unlock()
+	s.table.Refresh()
+}
+
+// minScore returns the score the filter asks for.
+func (s *scannerPage) minScore() int {
+	switch s.scoreSel.Selected {
+	case "1+":
+		return 1
+	case "2+":
+		return 2
+	case "3+":
+		return 3
+	case "4+":
+		return 4
+	case "5+":
+		return 5
+	case "6/6":
+		return 6
+	default:
+		return 0
+	}
+}
+
+// sortValue returns the sort order the table uses.
+func (s *scannerPage) sortValue() string {
+	switch s.sortSel.Selected {
+	case "Latency":
+		return "latency"
+	case "Resolver":
+		return "resolver"
+	case "E2E":
+		return "e2e"
+	default:
+		return "score"
+	}
+}
+
+// updateSelectionCount tells how many resolvers are ticked.
+func (s *scannerPage) updateSelectionCount() {
+	s.mu.Lock()
+	n := len(s.selected)
+	s.mu.Unlock()
+	if n == 0 {
+		s.selCount.Text = ""
+	} else {
+		s.selCount.Text = fmt.Sprintf("%d %s", n, tr("scanner.selected"))
+	}
+	s.selCount.Refresh()
+}
+
+// selectedResolvers returns the ticked resolvers.
+func (s *scannerPage) selectedResolvers() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.selected))
+	for r := range s.selected {
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// selectedToPool puts the ticked resolvers into the pool.
+func (s *scannerPage) selectedToPool() {
+	picked := s.selectedResolvers()
+	if len(picked) == 0 {
+		s.app.errorDialog(fmt.Errorf("tick the resolvers you want first"))
+		return
+	}
+	merged := scanner.ParseList(strings.Join(append(s.poolLines(), picked...), "\n"))
+	rs := model.ParseResolverList(strings.Join(merged, "\n"))
+	if len(rs) == 0 {
+		s.app.errorDialog(fmt.Errorf("none of those lines name a resolver"))
+		return
+	}
+	canonical := displayLines(rs)
+	st := s.app.store.Settings()
+	st.ResolverPool = canonical
+	s.app.store.SetSettings(st)
+	s.poolTx.SetText(strings.Join(canonical, "\n"))
+	s.app.bus.Logf(logx.LevelInfo, "scanner", "%d selected resolvers went into the pool", len(picked))
+	s.app.infoDialog(tr("scanner.pool"), fmt.Sprintf("%d %s", len(picked), tr("scanner.selected")))
+}
+
+// selectedToProfile writes the ticked resolvers into the selected profile.
+func (s *scannerPage) selectedToProfile() {
+	picked := s.selectedResolvers()
+	if len(picked) == 0 {
+		s.app.errorDialog(fmt.Errorf("tick the resolvers you want first"))
+		return
+	}
+	name := s.profileSel.Selected
+	p, err := s.app.store.ProfileByName(name)
+	if err != nil || p == nil {
+		s.app.errorDialog(fmt.Errorf("choose the profile to update"))
+		return
+	}
+	var rs []model.Resolver
+	for _, one := range picked {
+		for _, r := range model.ParseResolvers(one) {
+			rs = append(rs, r)
+			break
+		}
+	}
+	if len(rs) == 0 {
+		s.app.errorDialog(fmt.Errorf("none of the ticked rows name a resolver"))
+		return
+	}
+	p.Resolvers = rs
+	if err := s.app.store.SaveProfile(p); err != nil {
+		s.app.errorDialog(err)
+		return
+	}
+	s.app.bus.Logf(logx.LevelInfo, "scanner", "applied %d resolvers to %q", len(rs), p.Name)
+	s.app.infoDialog(tr("scanner.apply"), fmt.Sprintf("%d %s %q", len(rs), tr("scanner.selected"), p.Name))
 }
 
 // stop cancels a running scan.
@@ -561,10 +816,11 @@ func (s *scannerPage) applyBest() {
 func (s *scannerPage) csv() string {
 	rows := s.snapshot()
 	var b strings.Builder
-	b.WriteString("resolver,score,latency_ms,checks,e2e,detail\n")
+	b.WriteString("resolver,score,latency_ms,checks,transport,e2e,detail\n")
 	for _, r := range rows {
-		b.WriteString(fmt.Sprintf("%s,%d,%d,\"%s\",%s,\"%s\"\n",
-			r.Resolver, r.Score, r.LatencyMs, r.Checks.Tags(), yesNo(r.E2E), strings.ReplaceAll(r.E2EDetail, "\"", "'")))
+		b.WriteString(fmt.Sprintf("%s,%d,%d,\"%s\",\"%s\",%s,\"%s\"\n",
+			r.Resolver, r.Score, r.LatencyMs, r.Checks.Tags(), r.Transports(), yesNo(r.E2E),
+			strings.ReplaceAll(r.E2EDetail, "\"", "'")))
 	}
 	return b.String()
 }
