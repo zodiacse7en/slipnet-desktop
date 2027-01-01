@@ -52,6 +52,14 @@ jobs:
           # back on afterwards; the gate is the recorded exit code, not the step.
           set +e
           set -o pipefail
+          # A virtual display is started for the tests as well. A test that opens
+          # a window without one waits for a display that never arrives, and the
+          # whole suite then sits there until it is timed out, which says nothing
+          # about what went wrong. Display :98 is used here because :99 belongs
+          # to the GUI smoke test further down.
+          Xvfb :98 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 3
+          export DISPLAY=:98
           go test -race -timeout 600s -v ./... 2>&1 | tee test.log | tail -8
           st=${PIPESTATUS[0]}
           set -e
@@ -247,6 +255,11 @@ jobs:
           t=$(cat test.status 2>/dev/null || echo 1)
           if [ "$t" != "0" ]; then
             echo "::error::go test -race failed with exit $t — see the Build report comment"
+            # The failing tests are named here rather than left in the report
+            # comment: a package that times out says nothing about the test
+            # that caused it.
+            grep -E '^(--- FAIL|FAIL|panic:)' test.log 2>/dev/null | head -20 \
+              | sed 's/^/::error::/' || true
             exit 1
           fi
           if ! grep -q "^GUI process: alive" report.txt; then

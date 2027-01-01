@@ -3,22 +3,43 @@ package gui
 import (
 	"testing"
 
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
+
 	"github.com/zodiacse7en/slipnet-desktop/internal/engine"
 	"github.com/zodiacse7en/slipnet-desktop/internal/logx"
 	"github.com/zodiacse7en/slipnet-desktop/internal/model"
 )
 
-// newTestApp builds the whole interface on a temporary store.
+// newTestApp builds the whole interface on the headless test driver.
+//
+// The real driver is deliberately not used here: it opens a window on the
+// display, and the test machine has no display to open it on.
 func newTestApp(t *testing.T) *App {
 	t.Helper()
+	ta := test.NewApp()
+	t.Cleanup(ta.Quit)
+
 	store, err := model.OpenStore(t.TempDir())
 	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
+		t.Fatalf("open store: %v", err)
 	}
 	bus := logx.NewBus(64)
 	e := engine.New(store, bus)
 	t.Cleanup(e.Close)
-	return New(store, e, bus)
+
+	a := &App{
+		fyneApp: ta,
+		win:     ta.NewWindow("slipnet-test"),
+		store:   store,
+		engine:  e,
+		bus:     bus,
+		pages:   map[string]fyne.CanvasObject{},
+		nav:     map[string]*widget.Button{},
+		pal:     NewPalette(ThemeDark, "blue"),
+	}
+	return a
 }
 
 // TestEveryPageComesUp builds the whole interface.
